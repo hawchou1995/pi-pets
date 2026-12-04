@@ -1,0 +1,226 @@
+:root {
+  font:
+    14px/1.4 "Segoe UI",
+    "Microsoft YaHei UI",
+    sans-serif;
+  color: #233b37;
+  --paper: #faf9ed;
+  --ink: #233b37;
+  --edge: #65847a;
+  --leaf: #d4e7b2;
+  --pi-plugin-titlebar-height: 0px;
+}
+* {
+  box-sizing: border-box;
+}
+[hidden] {
+  display: none !important;
+}
+html,
+body {
+  background: transparent;
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+body {
+  padding-top: var(--pi-plugin-titlebar-height, 0px);
+}
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+button,
+select {
+  cursor: pointer;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: 2px;
+}
+button {
+  border: 1px solid var(--edge);
+  background: var(--paper);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+#stage {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  padding: 12px 10px;
+  position: relative;
+}
+#grip {
+  position: absolute;
+  top: 0;
+  left: 12%;
+  right: 12%;
+  height: 26px;
+  -webkit-app-region: drag;
+}
+#grip::after {
+  content: "";
+  display: block;
+  margin: 10px auto;
+  width: 34px;
+  height: 4px;
+  border-radius: 4px;
+  background: #68827680;
+}
+#figure {
+  width: 144px;
+  height: 156px;
+  max-width: 100%;
+  flex: none;
+  -webkit-app-region: drag;
+}
+#moss,
+#atlas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+#atlas {
+  background-repeat: no-repeat;
+  background-size: 800% 900%;
+  image-rendering: pixelated;
+}
+#moss {
+  transform-origin: 50% 85%;
+  animation: breathe 2.2s ease-in-out infinite;
+}
+[data-state="running"] #moss {
+  animation: hop 0.44s ease-in-out infinite alternate;
+}
+[data-state="waiting"] #moss {
+  animation: tilt 1.5s ease-in-out infinite alternate;
+}
+[data-state="review"] #moss {
+  animation: hop 0.72s ease-in-out infinite alternate;
+}
+[data-state="failed"] #moss {
+  animation: tilt 0.25s ease-in-out 4 alternate;
+  transform: rotate(-8deg);
+}
+@keyframes breathe {
+  50% {
+    transform: scale(1.02, 0.97);
+  }
+}
+@keyframes hop {
+  to {
+    transform: translateY(-8px) rotate(4deg);
+  }
+}
+@keyframes tilt {
+  to {
+    transform: rotate(7deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #stage #moss {
+    animation: none;
+  }
+}
+#bubble {
+  max-width: min(100%, 26em);
+  max-height: calc(100% - 220px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 9px 13px;
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 15px 15px 15px 4px;
+  box-shadow: 0 2px #233b3733;
+  text-align: start;
+}
+#open {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  background: var(--leaf);
+  border-color: var(--ink);
+  border-radius: 20px;
+}
+#name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#pose {
+  font-size: 0.87em;
+  white-space: nowrap;
+}
+#open > span:last-child {
+  font-weight: 700;
+}
+#book {
+  position: absolute;
+  inset: var(--pi-plugin-titlebar-height, 0px) 0 0;
+  background: var(--paper);
+  border: 2px solid var(--ink);
+  border-radius: 16px;
+  padding: 12px;
+  overflow: auto;
+}
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  -webkit-app-region: drag;
+}
+header button {
+  -webkit-app-region: no-drag;
+}
+h1 {
+  font-size: 1.25rem;
+  margin: 0;
+}
+label {
+  display: block;
+  margin: 9px 0 3px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+input:not([type="checkbox"]),
+select {
+  width: 100%;
+  padding: 5px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: white;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+form {
+  border-block: 1px dashed var(--edge);
+  padding-bottom: 10px;
+  margin: 10px 0;
+}
+#add {
+  background: var(--leaf);
+  margin-top: 7px;
+}
+button:disabled {
+  opacity: 0.65;
+}
+#message {
+  display: block;
+  margin: 6px 0;
+  overflow-wrap: anywhere;
+}
+#message[data-error="true"] {
+  color: #8b3033;
+}

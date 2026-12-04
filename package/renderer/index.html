@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="pi-plugin-chrome" content="v2" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <title>Pi Pets</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="stage" data-state="idle">
+      <div id="grip" title="Drag" aria-hidden="true"></div>
+      <output id="bubble" role="status" aria-live="polite" hidden></output>
+      <div id="figure" aria-hidden="true">
+        <svg id="moss" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+          <g
+            stroke="#233b37"
+            stroke-width="3.2"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path
+              fill="#70aa79"
+              d="M51 39Q30 35 34 19Q52 16 53 34Q52 18 70 12Q75 31 55 38"
+            />
+            <path fill="#dea674" d="M25 69Q14 72 11 63Q8 76 23 81" />
+            <path
+              fill="#dcab7c"
+              d="M24 62Q22 49 26 37L39 43Q53 37 64 42L77 33Q83 45 78 56Q88 66 79 81Q69 91 34 86Q21 81 24 62Z"
+            />
+            <path
+              fill="#f3d6a6"
+              d="M38 76Q42 61 54 62Q72 60 72 79Q59 88 39 81Z"
+            />
+            <path
+              fill="none"
+              d="M42 58v2m22-4v2m-13 3q3 4 6-1m-23 23-1 4m33-4 1 4"
+            />
+          </g>
+        </svg>
+        <div id="atlas" hidden></div>
+      </div>
+      <button id="open" aria-controls="book" aria-expanded="false">
+        <strong id="name">Moss</strong><span id="pose"></span
+        ><span aria-hidden="true">＋</span>
+      </button>
+    </main>
+    <section id="book" aria-labelledby="heading" hidden>
+      <header>
+        <h1 id="heading" data-key="book">Pet book</h1>
+        <button id="close" data-key="close">Close</button>
+      </header>
+      <label for="pets" data-key="active">Your pet</label
+      ><select id="pets"></select>
+      <label class="check"
+        ><input type="checkbox" id="bubbles" checked /><span data-key="bubbles"
+          >Task bubbles</span
+        ></label
+      >
+      <form id="importer">
+        <label for="source" data-key="source">Pet website</label
+        ><select id="source">
+          <option value="petdex">Petdex</option>
+          <option value="codex">Codex Pets</option>
+        </select>
+        <label for="code" data-key="code"
+          >Pet code, link or install command</label
+        ><input
+          id="code"
+          type="text"
+          required
+          maxlength="4096"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button type="submit" id="add" data-key="add">Import pet</button>
+      </form>
+      <label for="zip" data-key="zip">Or choose a ZIP (up to 8 MiB)</label
+      ><input id="zip" type="file" accept=".zip,application/zip" />
+      <output id="message" role="status" aria-live="polite"></output>
+    </section>
+    <script src="widget.js"></script>
+  </body>
+</html>

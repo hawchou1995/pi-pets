@@ -1,0 +1,16 @@
+# This worktree also contains an older, private development installation.
+/*
+!/.gitignore
+!/README.rst
+!/CONTEXT.md
+!/LICENSE
+!/package/
+!/tests/
+!/docs/
+/package/dist/
+/package/.runtime/
+/tests/__pycache__/
+**/node_modules/
+*.piplug
+.env*
+*.log

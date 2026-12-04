@@ -1,0 +1,220 @@
+"use strict";
+
+const { createHash } = require("node:crypto");
+const { displayName, readManifest, validateSprite } = require("./atlas.cjs");
+const { unzip } = require("./zip.cjs");
+
+const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
+const MAX_SCRIPT_BYTES = 128 * 1024;
+const MAX_JSON_BYTES = 256 * 1024;
+const MAX_SPRITE_BYTES = 4 * 1024 * 1024;
+const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+const PETDEX_HOSTS = new Set(["petdex.dev"]);
+const CODEX_HOSTS = new Set(["codex-pet.org"]);
+
+function validSource(source) {
+  if (source !== "petdex" && source !== "codex") throw new Error('source must be "petdex" or "codex"');
+  return source;
+}
+
+function normalizeSlug(value, source) {
+  const slug = String(value || "").trim().toLowerCase();
+  if (!SLUG.test(slug) || slug.length > 64 || (source === "codex" && slug.includes("--"))) {
+    throw new Error(`invalid ${source} pet code`);
+  }
+  return slug;
+}
+
+function sourceFromHost(hostname) {
+  if (PETDEX_HOSTS.has(hostname.toLowerCase())) return "petdex";
+  if (CODEX_HOSTS.has(hostname.toLowerCase())) return "codex";
+  return null;
+}
+
+function codeFromUrl(rawUrl) {
+  let url;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  const source = sourceFromHost(url.hostname);
+  if (!source) return null;
+  if (url.protocol !== "https:" || url.username || url.password || url.port) throw new Error("pet links must use the official HTTPS site");
+  let match;
+  if (source === "petdex") match = url.pathname.match(/^\/(?:pets|install|api\/install)\/([^/]+)\/?$/);
+  else match = url.pathname.match(/^\/(?:[a-z]{2}\/)?pets\/([^/]+)\/?$/i);
+  if (!match) throw new Error(`unsupported ${source} pet link`);
+  return { source, slug: decodeURIComponent(match[1]) };
+}
+
+function parseCode(text, source) {
+  if (source !== undefined && source !== null) validSource(source);
+  if (typeof text !== "string" || text.trim().length === 0 || text.length > 8192) throw new Error("enter a pet code, official pet link, or install command");
+  const input = text.trim();
+  const urls = input.match(/https?:\/\/[^\s'"<>]+/gi) || [];
+  const linked = urls.map(codeFromUrl).filter(Boolean);
+  if (linked.length) {
+    const unique = new Map(linked.map((item) => [`${item.source}:${item.slug.toLowerCase()}`, item]));
+    if (unique.size !== 1) throw new Error("text contains more than one pet link");
+    const item = [...unique.values()][0];
+    return { source: item.source, code: normalizeSlug(item.slug, item.source) };
+  }
+
+  const command = input.replace(/^(?:\$|>)\s*/, "");
+  const petdexCommand = command.match(/^npx\s+(?:--yes\s+)?petdex\s+install\s+([a-z0-9][a-z0-9-]{0,63})\s*$/i);
+  const codexCommand = command.match(/^npx\s+(?:--yes\s+)?(?:codex-pet-installer|codex-pets)\s+add\s+([a-z0-9][a-z0-9-]{0,63})\s*$/i);
+  const found = petdexCommand ? { source: "petdex", slug: petdexCommand[1] } : codexCommand ? { source: "codex", slug: codexCommand[1] } : null;
+  if (found) {
+    return { source: found.source, code: normalizeSlug(found.slug, found.source) };
+  }
+
+  if (/^https?:\/\//i.test(input)) {
+    let host;
+    try { host = new URL(input).hostname; } catch { /* reported below */ }
+    if (host && (host === "petdex.dev" || host === "codex-pet.org")) throw new Error("unsupported official pet URL");
+    throw new Error("only official pet links are supported");
+  }
+  if (!source) throw new Error('a bare pet code requires source "petdex" or "codex"');
+  return { source, code: normalizeSlug(input, source) };
+}
+
+/**
+ * transport must cap the response while streaming (not only after buffering),
+ * stay on HTTPS, and permit at most three redirects. Redirects must remain
+ * within the originating service: petdex.dev -> petdex.dev/assets.petdex.dev;
+ * assets.petdex.dev -> itself; codex-pet.org -> codex-pet.org/assets.codex-pet.org;
+ * assets.codex-pet.org -> itself. This callback returns only bytes, so it is
+ * the boundary that must enforce redirect targets and the supplied byte cap.
+ */
+async function request(transport, url, maxBytes) {
+  let result;
+  try {
+    result = await transport(url, maxBytes);
+  } catch (error) {
+    throw new Error(`download failed for ${new URL(url).hostname}: ${error && error.message ? error.message : error}`);
+  }
+  if (!Buffer.isBuffer(result)) throw new Error("transport must return a Buffer");
+  if (result.length > maxBytes) throw new Error(`response exceeds ${maxBytes} byte limit`);
+  return result;
+}
+
+function safePetdexAsset(raw, suffix) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error("Petdex installer contains an invalid asset URL"); }
+  if (url.protocol !== "https:" || url.hostname !== "assets.petdex.dev" || url.username || url.password || url.port || url.search || url.hash) {
+    throw new Error("Petdex installer points outside the approved asset host");
+  }
+  if (!suffix.test(url.pathname)) throw new Error("Petdex installer has an unsupported asset path");
+  return url.href;
+}
+
+function petdexAssets(scriptBytes) {
+  const text = scriptBytes.toString("utf8");
+  const matches = [...text.matchAll(/https:\/\/[^\s'"<>]+/g)].map((match) => match[0].replace(/[),;]+$/, ""));
+  const jsonUrls = matches.filter((url) => /petjson(?:-[a-z0-9]+)?\.json$/i.test(new URL(url).pathname));
+  const spriteUrls = matches.filter((url) => /sprite(?:-[a-z0-9]+)?\.(?:webp|png)$/i.test(new URL(url).pathname));
+  if (jsonUrls.length !== 1 || spriteUrls.length !== 1) throw new Error("Petdex installer must name exactly one petjson and one spritesheet");
+  return {
+    manifestUrl: safePetdexAsset(jsonUrls[0], /\/petjson(?:-[a-z0-9]+)?\.json$/i),
+    spriteUrl: safePetdexAsset(spriteUrls[0], /\/sprite(?:-[a-z0-9]+)?\.(?:webp|png)$/i),
+  };
+}
+
+function safeManifestSpritePath(value) {
+  const path = typeof value === "string" && value.trim() ? value.trim() : "spritesheet.webp";
+  if (path.length > 512 || path.startsWith("/") || path.includes("\\") || path.includes(":") || /[\u0000-\u001f\u007f]/.test(path)) {
+    throw new Error("invalid pet manifest: unsafe spritesheetPath");
+  }
+  const parts = path.split("/");
+  if (parts.some((part) => !part || part === ".." || part.toLowerCase() === "__proto__")) throw new Error("invalid pet manifest: unsafe spritesheetPath");
+  const normalized = parts.filter((part) => part !== ".").join("/");
+  if (!/\.(?:png|webp)$/i.test(normalized)) throw new Error("invalid pet manifest: spritesheetPath must name a PNG or WebP");
+  return normalized;
+}
+
+function buildResult(source, code, manifest, spriteBytes, fallbackName, spritePath) {
+  const safePath = safeManifestSpritePath(spritePath || manifest.spritesheetPath);
+  const info = validateSprite(spriteBytes, safePath);
+  return {
+    id: `${source}:${code}`,
+    name: displayName(manifest, fallbackName || code),
+    mime: info.mime,
+    bytes: spriteBytes,
+  };
+}
+
+async function fromPetdex(code, transport) {
+  const scriptUrl = `https://petdex.dev/api/install/${encodeURIComponent(code)}`;
+  const script = await request(transport, scriptUrl, MAX_SCRIPT_BYTES);
+  const assets = petdexAssets(script);
+  const [manifestBytes, spriteBytes] = await Promise.all([
+    request(transport, assets.manifestUrl, MAX_JSON_BYTES),
+    request(transport, assets.spriteUrl, MAX_SPRITE_BYTES),
+  ]);
+  const manifest = readManifest(manifestBytes);
+  return buildResult("petdex", code, manifest, spriteBytes, code, manifest.spritesheetPath || "spritesheet.webp");
+}
+
+async function fromCodex(code, transport) {
+  const apiUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}`;
+  const rowBytes = await request(transport, apiUrl, MAX_JSON_BYTES);
+  let row;
+  try { row = JSON.parse(rowBytes.toString("utf8")); } catch (error) { throw new Error(`invalid Codex pet response: ${error.message}`); }
+  const pet = row && row.pet;
+  if (!pet || typeof pet !== "object" || Array.isArray(pet) || String(pet.slug || "").toLowerCase() !== code) {
+    throw new Error(`Codex pet not found: ${code}`);
+  }
+  const manifestUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}/files/pet.json`;
+  const spriteUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}/files/spritesheet.webp`;
+  const [manifestBytes, spriteBytes] = await Promise.all([
+    request(transport, manifestUrl, MAX_JSON_BYTES),
+    request(transport, spriteUrl, MAX_SPRITE_BYTES),
+  ]);
+  const manifest = readManifest(manifestBytes);
+  return buildResult("codex", code, manifest, spriteBytes, pet.name || code, manifest.spritesheetPath || "spritesheet.webp");
+}
+
+async function fromCode(text, source, transport) {
+  if (typeof transport !== "function") throw new Error("transport must be async (url, maxBytes) => Buffer");
+  const parsed = parseCode(text, source);
+  return parsed.source === "petdex" ? fromPetdex(parsed.code, transport) : fromCodex(parsed.code, transport);
+}
+
+function normalizedAssetPath(manifestPath, assetPath) {
+  const base = manifestPath.includes("/") ? manifestPath.slice(0, manifestPath.lastIndexOf("/")) : "";
+  const combined = base ? `${base}/${assetPath}` : assetPath;
+  const parts = [];
+  for (const part of combined.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") throw new Error("invalid pet manifest: spritesheetPath escapes its package directory");
+    parts.push(part);
+  }
+  return parts.join("/").normalize("NFC").toLowerCase();
+}
+
+function fromZip(buffer) {
+  if (!Buffer.isBuffer(buffer)) throw new Error("ZIP input must be a Buffer");
+  if (buffer.length > MAX_ARCHIVE_BYTES) throw new Error("ZIP archive exceeds 8 MiB");
+  const entries = unzip(buffer);
+  const files = entries.filter((entry) => !entry.directory);
+  const manifestFiles = files.filter((entry) => entry.name.split("/").pop().toLowerCase() === "pet.json");
+  if (manifestFiles.length !== 1) throw new Error("ZIP must contain exactly one pet.json");
+  const manifestEntry = manifestFiles[0];
+  const manifest = readManifest(manifestEntry.bytes);
+  const spritePath = safeManifestSpritePath(manifest.spritesheetPath);
+  const lookup = new Map(files.map((entry) => [entry.name.normalize("NFC").toLowerCase(), entry]));
+  const spriteKey = normalizedAssetPath(manifestEntry.name, spritePath);
+  const spriteEntry = lookup.get(spriteKey) || lookup.get(spritePath.normalize("NFC").toLowerCase());
+  if (!spriteEntry) throw new Error(`ZIP spritesheet not found: ${spritePath}`);
+  const info = validateSprite(spriteEntry.bytes, spritePath);
+  const hash = createHash("sha256").update(buffer).digest("hex");
+  return {
+    id: `zip:${hash}`,
+    name: displayName(manifest, manifest.id || "ZIP pet"),
+    mime: info.mime,
+    bytes: spriteEntry.bytes,
+  };
+}
+
+module.exports = { fromCode, fromZip, parseCode };
