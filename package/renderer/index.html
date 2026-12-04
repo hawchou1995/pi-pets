@@ -13,49 +13,76 @@
   </head>
   <body>
     <main id="stage" data-state="idle">
-      <div id="grip" title="Drag" aria-hidden="true"></div>
-      <output id="bubble" role="status" aria-live="polite" hidden></output>
-      <div id="figure" aria-hidden="true">
-        <svg id="moss" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
-          <g
-            stroke="#233b37"
-            stroke-width="3.2"
-            stroke-linejoin="round"
-            stroke-linecap="round"
-          >
-            <path
-              fill="#70aa79"
-              d="M51 39Q30 35 34 19Q52 16 53 34Q52 18 70 12Q75 31 55 38"
-            />
-            <path fill="#dea674" d="M25 69Q14 72 11 63Q8 76 23 81" />
-            <path
-              fill="#dcab7c"
-              d="M24 62Q22 49 26 37L39 43Q53 37 64 42L77 33Q83 45 78 56Q88 66 79 81Q69 91 34 86Q21 81 24 62Z"
-            />
-            <path
-              fill="#f3d6a6"
-              d="M38 76Q42 61 54 62Q72 60 72 79Q59 88 39 81Z"
-            />
-            <path
-              fill="none"
-              d="M42 58v2m22-4v2m-13 3q3 4 6-1m-23 23-1 4m33-4 1 4"
-            />
-          </g>
-        </svg>
-        <div id="atlas" hidden></div>
+      <output id="bubble" role="status" aria-live="polite" aria-atomic="true" hidden><strong id="bubbleLead"></strong><span id="bubbleText"></span><span id="delegation" hidden></span></output>
+      <output id="hint" role="status" aria-live="polite" hidden></output>
+      <div id="petDock">
+        <button
+          type="button"
+          id="figure"
+          data-pi-plugin-no-drag
+          aria-controls="book"
+          aria-expanded="false"
+        >
+          <svg id="moss" viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
+            <g
+              stroke="#233b37"
+              stroke-width="3.2"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            >
+              <path
+                fill="#70aa79"
+                d="M51 39Q30 35 34 19Q52 16 53 34Q52 18 70 12Q75 31 55 38"
+              />
+              <path fill="#dea674" d="M25 69Q14 72 11 63Q8 76 23 81" />
+              <path
+                fill="#dcab7c"
+                d="M24 62Q22 49 26 37L39 43Q53 37 64 42L77 33Q83 45 78 56Q88 66 79 81Q69 91 34 86Q21 81 24 62Z"
+              />
+              <path
+                fill="#f3d6a6"
+                d="M38 76Q42 61 54 62Q72 60 72 79Q59 88 39 81Z"
+              />
+              <path
+                fill="none"
+                d="M42 58v2m22-4v2m-13 3q3 4 6-1m-23 23-1 4m33-4 1 4"
+              />
+            </g>
+          </svg>
+          <span id="atlas" hidden></span>
+        </button>
+        <div id="bar" data-pi-plugin-no-drag>
+          <button id="miniSettings" type="button" aria-controls="book"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10.42 5.58 12.07 5.83 12.07 8.17 10.42 8.42 11.41 9.76 9.76 11.41 8.42 10.42 8.17 12.07 5.83 12.07 5.58 10.42 4.24 11.41 2.59 9.76 3.58 8.42 1.93 8.17 1.93 5.83 3.58 5.58 2.59 4.24 4.24 2.59 5.58 3.58 5.83 1.93 8.17 1.93 8.42 3.58 9.76 2.59 11.41 4.24Z" /><circle cx="7" cy="7" r="1.7" /></g></svg></button>
+          <button id="hide" type="button"><svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false"><path d="M2.6 7h8.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" /></svg></button>
+        </div>
+        <div id="rail" aria-hidden="true" title="Drag to move"></div>
       </div>
-      <button id="open" aria-controls="book" aria-expanded="false">
-        <strong id="name">Moss</strong><span id="pose"></span
-        ><span aria-hidden="true">＋</span>
-      </button>
     </main>
-    <section id="book" aria-labelledby="heading" hidden>
+    <div id="menu" role="menu" aria-label="Pet actions" data-pi-plugin-no-drag hidden>
+      <button type="button" role="menuitem" id="menuSettings" data-key="settings">Settings</button>
+      <button type="button" role="menuitem" id="menuHide" data-key="hideButton">Hide</button>
+    </div>
+    <section id="book" aria-labelledby="heading" data-pi-plugin-no-drag hidden>
       <header>
         <h1 id="heading" data-key="book">Pet book</h1>
-        <button id="close" data-key="close">Close</button>
+        <button id="close" type="button" data-key="close">Close</button>
       </header>
-      <label for="pets" data-key="active">Your pet</label
-      ><select id="pets"></select>
+      <div id="sizeRow">
+        <span id="sizePreview" aria-hidden="true"></span>
+        <label for="petSize" data-key="sizeLabel">Size</label>
+        <input
+          id="petSize"
+          type="range"
+          min="60"
+          max="150"
+          step="1"
+          value="100"
+          aria-describedby="sizeValue"
+        />
+        <output id="sizeValue" for="petSize">100%</output>
+        <button id="resetSize" type="button" data-key="resetSize">Reset</button>
+      </div>
+      <ul id="petGrid"></ul>
       <label class="check"
         ><input type="checkbox" id="bubbles" checked /><span data-key="bubbles"
           >Task bubbles</span
@@ -81,8 +108,11 @@
       </form>
       <label for="zip" data-key="zip">Or choose a ZIP (up to 8 MiB)</label
       ><input id="zip" type="file" accept=".zip,application/zip" />
+      <output id="connection" role="status" hidden></output>
+      <output id="defaultStatus" role="status" hidden></output>
       <output id="message" role="status" aria-live="polite"></output>
     </section>
+    <script src="gallery.js"></script>
     <script src="widget.js"></script>
   </body>
 </html>

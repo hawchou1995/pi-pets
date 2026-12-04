@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.hawchou1995.pi-pets",
   "name": "Pi Pets",
-  "version": "0.3.0",
+  "version": "0.3.3",
   "description": "An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.",
   "author": "hawchou1995",
   "homepage": "https://github.com/hawchou1995/pi-pets",
@@ -16,7 +16,7 @@
   "net": {"domains":["petdex.dev","assets.petdex.dev","codex-pet.org","assets.codex-pet.org"]},
   "activationEvents": ["onStartup","onCommand:pi-pets.open"],
   "i18n": {
-    "en": {"name":"Pi Pets","description":"An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.","safetyNotes":"Reads local session activity for task bubbles. Only user-requested imports contact the listed pet sites. Task content is never included in download requests. ZIP files are processed as data and not executed."},
-    "zh-CN": {"name":"Pi 宠物伙伴","description":"会跟着任务开工、等待和庆祝的桌宠。支持从 Petdex 和 Codex Pets 通过代码或 ZIP 导入宠物。","safetyNotes":"在本机读取会话活动以显示任务气泡。只有主动导入时才连接清单列出的宠物站点，不会向其发送任务正文。ZIP 仅作为数据读取，不执行其中的代码。"}
+    "en": {"name":"Pi Pets","description":"An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.","safetyNotes":"Reads local session activity for task bubbles. Contacts Petdex to download the default pet when missing, and contacts the listed pet sites for manual imports. Task content is never sent to pet sites. ZIP files are processed as data and not executed."},
+    "zh-CN": {"name":"Pi 宠物伙伴","description":"会跟着任务开工、等待和庆祝的桌宠。支持从 Petdex 和 Codex Pets 通过代码或 ZIP 导入宠物。","safetyNotes":"在本机读取会话活动以显示任务气泡。没有默认宠物时从 Petdex 下载，手动导入也会访问清单列出的站点。不会向宠物网站发送任务正文。ZIP 仅作为数据读取，不执行其中的代码。"}
   }
 }

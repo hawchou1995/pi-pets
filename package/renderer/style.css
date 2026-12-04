@@ -9,12 +9,25 @@
   --edge: #65847a;
   --leaf: #d4e7b2;
   --pi-plugin-titlebar-height: 0px;
+  /* Live pet size: 100% is the original 144px dock base, 60% = 86.4px, 150% = 216px. */
+  --pet-size: 144px;
+  --pet-factor: 0.6667;
 }
 * {
   box-sizing: border-box;
 }
 [hidden] {
   display: none !important;
+}
+/* The pet, strip, menu and book stay client-side; only the rail is a native drag fallback. */
+#stage,
+#petDock,
+#figure,
+#bar,
+#menu,
+#book,
+header {
+  -webkit-app-region: no-drag;
 }
 html,
 body {
@@ -54,32 +67,144 @@ button {
   align-items: center;
   justify-content: flex-end;
   flex-direction: column;
-  padding: 12px 10px;
+  padding: 12px 10px 30px;
   position: relative;
 }
-#grip {
-  position: absolute;
-  top: 0;
-  left: 12%;
-  right: 12%;
-  height: 26px;
-  -webkit-app-region: drag;
-}
-#grip::after {
-  content: "";
-  display: block;
-  margin: 10px auto;
-  width: 34px;
-  height: 4px;
-  border-radius: 4px;
-  background: #68827680;
-}
-#figure {
-  width: 144px;
-  height: 156px;
-  max-width: 100%;
+/* The live size (var --pet-size) is still clipped by the viewport and leaves 9px on each side
+   for the drag rail, so the white strip and the rail keep their margins at 150%. */
+#petDock {
+  position: relative;
+  width: min(var(--pet-size, 144px), calc(100% - 18px), calc((100dvh - 24px) * 0.92));
+  aspect-ratio: 12 / 13;
   flex: none;
+}
+/* The pet is the primary control: activation (click / Enter / assistive tech) opens the book, and
+   a 6px+ primary-pointer gesture becomes a real window move. It is never a native drag region,
+   and it opts out of the host's native drag segment explicitly. */
+#figure {
+  display: block;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  text-align: inherit;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+}
+#figure:active {
+  cursor: grabbing;
+}
+#figure * {
+  -webkit-user-drag: none;
+}
+#figure:focus-visible {
+  outline-offset: -2px;
+}
+/* Idle: a plain ~24x5px white strip centred under the pet. */
+#bar {
+  position: absolute;
+  left: 50%;
+  bottom: -8px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 24px;
+  height: 5px;
+  padding: 0;
+  border-radius: 3px;
+  background: #fff;
+  box-shadow: 0 1px 2px #233b3726;
+  transform: translateX(-50%);
+  transition:
+    width 0.16s ease,
+    height 0.16s ease,
+    bottom 0.16s ease,
+    border-radius 0.16s ease,
+    padding 0.16s ease,
+    box-shadow 0.16s ease;
+}
+/* Drag rail: native drag fallback (the host may add its own native segment to the remaining area).
+   It sits to the right of the sprite box, so the pet, the white strip, the two-item menu and the
+   book header never sit under it. */
+#petDock #rail {
+  position: absolute;
+  top: 8%;
+  right: -8px;
+  z-index: 2;
+  width: 8px;
+  height: 62%;
+  border-radius: 4px;
+  cursor: grab;
+  opacity: 0.35;
   -webkit-app-region: drag;
+  app-region: drag;
+  transition:
+    opacity 0.16s ease,
+    width 0.16s ease;
+}
+#petDock #rail::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 18px;
+  border-radius: 1px;
+  transform: translate(-50%, -50%);
+  background: repeating-linear-gradient(to bottom, var(--edge) 0 3px, transparent 3px 6px);
+}
+#petDock:hover #rail,
+#petDock:focus-within #rail {
+  width: 10px;
+  opacity: 0.75;
+}
+/* Hovering the pet or the strip is one continuous region. */
+#petDock:hover #bar,
+#petDock:has(:focus-visible) #bar {
+  bottom: -26px;
+  width: 60px;
+  height: 26px;
+  padding: 0 4px;
+  border-radius: 13px;
+  box-shadow: 0 3px 8px #233b3740;
+}
+#bar button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.82rem;
+  line-height: 1;
+  opacity: 0;
+  pointer-events: none;
+}
+#petDock:hover #bar button,
+#petDock:has(:focus-visible) #bar button {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Gear and minus are one pair of inline 14x14 glyphs on the same 1.4 stroke, so the two buttons read
+   as one control group at any pet size. */
+#bar button svg {
+  display: block;
+}
+#bar button:hover {
+  background: var(--leaf);
 }
 #moss,
 #atlas {
@@ -124,44 +249,125 @@ button {
     transform: rotate(7deg);
   }
 }
+/* Pointer jump: the real bouncy hop for the built-in sprite. Imported pets use atlas row 4. */
+#stage.jump #moss {
+  animation: bounce 0.36s ease-in-out infinite;
+}
+@keyframes bounce {
+  40% {
+    transform: translateY(-18px) scale(1.05, 0.95);
+  }
+  75% {
+    transform: translateY(0) scale(0.96, 1.04);
+  }
+}
+/* Directional run while the window is actually travelling (detected from window.screenX/Y).
+   Imported pets use atlas row 1 right / row 2 left with 8 frames; the built-in sprite leans. */
+#stage.walk #moss {
+  animation: runRight 0.3s ease-in-out infinite alternate;
+}
+#stage.walk.walk-left #moss {
+  animation-name: runLeft;
+}
+@keyframes runRight {
+  to {
+    transform: translateX(2px) translateY(-3px) rotate(2deg);
+  }
+}
+@keyframes runLeft {
+  to {
+    transform: translateX(-2px) translateY(-3px) rotate(-2deg);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  #stage #moss {
+  #stage #moss,
+  #stage.jump #moss,
+  #stage.walk #moss {
     animation: none;
   }
 }
 #bubble {
   max-width: min(100%, 26em);
-  max-height: calc(100% - 220px);
+  max-height: max(0px, calc(100% - 160px));
   overflow: auto;
   overflow-wrap: anywhere;
-  padding: 9px 13px;
-  background: var(--paper);
-  border: 1.5px solid var(--ink);
-  border-radius: 15px 15px 15px 4px;
-  box-shadow: 0 2px #233b3733;
+  padding: 8px 12px;
+  background: #eaf5ff;
+  color: #163c61;
+  border: 1.5px solid #4b80ad;
+  border-radius: 14px 14px 14px 4px;
+  box-shadow: 0 2px #163c6133;
   text-align: start;
 }
-#open {
+#bubbleLead, #bubbleText { display: block; }
+[data-state="waiting"] #bubble { background: #fff5dd; color: #634815; border-color: #a27737; }
+[data-state="failed"] #bubble { background: #ffeded; color: #7a2835; border-color: #b05f69; }
+[data-state="review"] #bubble { background: #e7f7f5; color: #1a564d; border-color: #428879; }
+/* Subagent delegation is one extra row inside the same bubble: it inherits the task bubble's
+   theme colours and state tint, stays a secondary line, and never widens the 285px panel. The
+   parent bubble keeps its max-height (100% - 160px) and its own scroll area, so a second row can
+   only make that box scroll, never push the pet dock or the drag rail out of the window. */
+#delegation {
+  display: block;
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed currentColor;
+  font-size: 0.8rem;
+  line-height: 1.3;
+  opacity: 0.9;
+  overflow-wrap: anywhere;
+  /* The span carries one line per feed row (running first, then a terminal notice); pre-line keeps
+     them as separate lines without indenting them or collapsing the row on top of each other. */
+  white-space: pre-line;
+}
+#delegation::before {
+  content: "↳ ";
+  opacity: 0.75;
+}
+#hint {
+  display: block;
+  max-width: min(100%, 22em);
+  margin: 6px 0 0;
+  padding: 5px 10px;
+  background: #fff5dd;
+  color: #634815;
+  border: 1.5px solid #a27737;
+  border-radius: 12px;
+  font-size: 0.85rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+#menu {
+  position: fixed;
+  z-index: 20;
+  min-width: 132px;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px;
+  background: var(--paper);
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 0 4px 12px #233b3733;
+}
+#menu button {
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  text-align: start;
+}
+#menu button:hover,
+#menu button:focus {
   background: var(--leaf);
-  border-color: var(--ink);
-  border-radius: 20px;
 }
-#name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+#menu button:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: -2px;
 }
-#pose {
-  font-size: 0.87em;
-  white-space: nowrap;
-}
-#open > span:last-child {
-  font-weight: 700;
-}
+#defaultStatus { display: block; font-size: 0.88rem; }
+#connection { color: #8b3033; }
 #book {
   position: absolute;
   inset: var(--pi-plugin-titlebar-height, 0px) 0 0;
@@ -176,10 +382,6 @@ header {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  -webkit-app-region: drag;
-}
-header button {
-  -webkit-app-region: no-drag;
 }
 h1 {
   font-size: 1.25rem;
@@ -191,7 +393,7 @@ label {
   font-size: 0.88rem;
   font-weight: 600;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"]):not([type="range"]),
 select {
   width: 100%;
   padding: 5px;
@@ -223,4 +425,135 @@ button:disabled {
 }
 #message[data-error="true"] {
   color: #8b3033;
+}
+/* ---- Settings panel: single-line size row + flat pet grid -------------------------------- */
+#sizeRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin: 8px 0 6px;
+}
+#sizeRow label {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#petSize {
+  flex: 1 1 auto;
+  min-width: 48px;
+  margin: 0;
+  padding: 0;
+  accent-color: #4b7a52;
+  cursor: pointer;
+}
+#sizeValue {
+  flex: none;
+  min-width: 2.9em;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+#resetSize {
+  flex: none;
+  padding: 2px 7px;
+  font-size: 0.8rem;
+  border-radius: 7px;
+}
+/* The panel covers the real pet, so the size row keeps a fixed slot with the selected pet's own
+   idle thumbnail, scaled by the same percentage (--pet-factor) while the slider is dragged. */
+#sizePreview {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  overflow: hidden;
+  border: 1px solid #dbe2d3;
+  border-radius: 9px;
+  background: #f4f6ec;
+}
+#sizePreview .petMedia {
+  transform: scale(var(--pet-factor, 0.6667));
+  transform-origin: 50% 92%;
+  transition: transform 0.12s ease;
+}
+#petGrid {
+  list-style: none;
+  display: grid;
+  /* 285px panel minus 4px border, 24px padding and a 17px Windows scrollbar leaves ~240px, so two
+     106px columns plus the 10px gap still fit; min(106px, 100%) keeps one column from overflowing. */
+  grid-template-columns: repeat(auto-fill, minmax(min(106px, 100%), 1fr));
+  gap: 10px;
+  margin: 6px 0 10px;
+  padding: 0;
+}
+#petGrid li {
+  display: flex;
+  min-width: 0;
+}
+.petCard {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px;
+  border: 1.5px solid var(--edge);
+  border-radius: 12px;
+  background: #fff;
+  text-align: start;
+  cursor: pointer;
+}
+.petCard[aria-pressed="true"] {
+  border-color: var(--ink);
+  background: var(--leaf);
+  box-shadow: 0 0 0 2px #233b371f inset;
+}
+.petCard .thumb {
+  display: grid;
+  place-items: center;
+  height: 72px;
+  overflow: hidden;
+  border-radius: 9px;
+  background: #f4f6ec;
+}
+.petMedia {
+  display: block;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  aspect-ratio: 192 / 208;
+  image-rendering: pixelated;
+}
+.petMedia:is(svg) {
+  aspect-ratio: 1 / 1;
+}
+.petCard .petName {
+  font-size: 0.9rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.petCard .petDesc {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+  font-size: 0.8rem;
+  color: #4d6058;
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .petCard .thumb svg.petMedia {
+    animation: breathe 2.2s ease-in-out infinite;
+    transform-origin: 50% 85%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #sizePreview .petMedia {
+    transition: none;
+  }
 }

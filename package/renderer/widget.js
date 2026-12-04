@@ -5,7 +5,15 @@ const copy = {
   en: {
     book: "Pet book",
     close: "Close",
-    active: "Your pet",
+    pets: "Pets",
+    sizeLabel: "Size",
+    resetSize: "Reset",
+    sizeFailed: "Could not save the size.",
+    srcBuiltin: "Built-in pet",
+    srcPetdex: "From Petdex",
+    srcCodex: "From Codex Pets",
+    srcZip: "From a local ZIP",
+    srcUnknown: "Imported pet",
     bubbles: "Task bubbles",
     source: "Pet website",
     code: "Pet code, link or install command",
@@ -14,18 +22,34 @@ const copy = {
     busy: "Importing…",
     done: "Imported and selected:",
     offline: "Pet host disconnected",
-    idle: "Resting",
-    running: "Working",
-    waiting: "Waiting",
-    review: "Ready",
-    failed: "Trouble",
+    started: "Tail up, let's go!",
+    working: "Swimming along!",
+    waiting: "Fins still. Your turn!",
+    review: "Back at the surface!",
+    failed: "Oof, hit a rock.",
+    aborted: "Fins down for now.",
+    defaultLoading: "Fetching the default pet from Petdex…",
+    defaultUnavailable: "The default pet could not be loaded. Moss will stay for now.",
     size: "Choose a ZIP no larger than 8 MiB.",
+    actions: "Pet actions",
+    settings: "Settings",
+    hideButton: "Hide",
+    hideFailed: "Could not hide the panel.",
     drag: "Drag to move",
+    pet: "Pet",
   },
   "zh-CN": {
     book: "宠物册",
     close: "收起",
-    active: "当前宠物",
+    pets: "宠物",
+    sizeLabel: "大小",
+    resetSize: "重置",
+    sizeFailed: "未能保存大小，已恢复原尺寸。",
+    srcBuiltin: "内置宠物",
+    srcPetdex: "来自 Petdex",
+    srcCodex: "来自 Codex Pets",
+    srcZip: "来自本地 ZIP",
+    srcUnknown: "已导入的宠物",
     bubbles: "显示任务气泡",
     source: "宠物来源",
     code: "宠物代码、详情链接或安装命令",
@@ -34,19 +58,26 @@ const copy = {
     busy: "正在导入…",
     done: "已导入并切换：",
     offline: "宠物暂未连上宿主",
-    idle: "歇一会儿",
-    running: "忙着呢",
-    waiting: "等你一下",
-    review: "有结果了",
-    failed: "遇到问题",
+    started: "摆尾开工！",
+    working: "扑腾扑腾，接着干！",
+    waiting: "停鳍等你。",
+    review: "冒个泡，来交接啦！",
+    failed: "哎呀，撞礁了。",
+    aborted: "收鳍，这轮先停。",
+    defaultLoading: "正在从 Petdex 接大肥鱼回来…",
+    defaultUnavailable: "大肥鱼暂时没游过来，Moss 先陪你。",
     size: "请选择不超过 8 MiB 的 ZIP 文件。",
-    drag: "按住拖动",
+    actions: "宠物操作",
+    settings: "设置",
+    hideButton: "隐藏",
+    hideFailed: "未能隐藏浮窗。",
+    drag: "拖动移动",
+    pet: "宠物",
   },
 };
 const en = copy.en,
   zh = copy["zh-CN"];
 let words = en,
-  signature = "",
   sheetKey = "",
   jobToken = "",
   activeState = "idle",
@@ -54,6 +85,15 @@ let words = en,
   atlasRows = 9,
   stopped = false,
   timer;
+let openRequest = 0, attached = false;
+let bubbleTimer, delegationTimer, hintTimer;
+const BUBBLE_MS = 8000;
+const HINT_MS = 6000;
+// A terminal delegation notice owns its own 8s window, counted from that notice's own timestamp.
+const DELEGATION_MS = 8000;
+const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+// Imported sheets carry a first-class jumping row (row 4, 5 frames). Row 3 (waving) is not used.
+const JUMP = { row: 4, frames: 5 };
 const rows = {
   idle: [0, 6],
   running: [7, 6],
@@ -61,25 +101,283 @@ const rows = {
   review: [8, 6],
   failed: [5, 8],
 };
+/* Thumbnails read the same idle row/frame count as the dock sprite, cropped straight out of the
+   pet's own sheet (row 0, 6 frames) so the gallery never needs a second atlas layout. */
+window.PetGallery?.configure({
+  row: rows.idle[0],
+  frames: rows.idle[1],
+  root: $("book"),
+});
+window.PetGallery?.setImageSource((id) => call("pet.image", { id }));
 function locale(value) {
   words = /^zh/i.test(value || navigator.language) ? zh : en;
   document.documentElement.lang = words === zh ? "zh-CN" : "en";
   document
     .querySelectorAll("[data-key]")
     .forEach((e) => (e.textContent = words[e.dataset.key]));
-  $("open").title = words.book;
-  $("grip").title = words.drag;
+  $("miniSettings").title = words.settings;
+  $("miniSettings").setAttribute("aria-label", words.settings);
+  $("hide").title = words.hideButton;
+  $("hide").setAttribute("aria-label", words.hideButton);
+  $("menu").setAttribute("aria-label", words.actions);
+  $("rail").title = words.drag;
+  $("figure").setAttribute("aria-label", words.pet);
+  $("petGrid").setAttribute("aria-label", words.pets);
+  // Source fallbacks are localized text, so card copy is repainted after a language switch.
+  if (lastPets) paintGrid(lastPets);
+}
+
+/* One pointer gesture on the pet covers both entries: a sub-6px click opens the book, while travel
+   of 6 CSS px or more moves the real window with window.moveTo. The threshold locks until release,
+   so dragging out and back is never a click, and right-click never drives the move. */
+const DRAG_PX = 6;
+let drag = null;
+function dragCancel() {
+  drag = null;
+}
+function dragHit(event) {
+  const rect = $("figure").getBoundingClientRect();
+  return (
+    event.clientX >= rect.left &&
+    event.clientX <= rect.right &&
+    event.clientY >= rect.top &&
+    event.clientY <= rect.bottom
+  );
+}
+function dragApply(event) {
+  const x = Math.round(drag.wx + (event.screenX - drag.sx));
+  const y = Math.round(drag.wy + (event.screenY - drag.sy));
+  try {
+    window.moveTo(x, y);
+  } catch {
+    /* Without window.moveTo the gesture stays inert; no movement is claimed. */
+  }
+}
+$("figure").addEventListener("pointerdown", (event) => {
+  // Only the left button of a single primary pointer starts a click-or-drag gesture, and a live
+  // gesture is never replaced by a second pointer going down.
+  if (drag || !event.isPrimary || event.button !== 0) return;
+  drag = {
+    id: event.pointerId,
+    sx: event.screenX,
+    sy: event.screenY,
+    wx: Number(window.screenX) || 0,
+    wy: Number(window.screenY) || 0,
+    moved: false,
+  };
+  try {
+    $("figure").setPointerCapture(event.pointerId);
+  } catch {
+    dragCancel();
+  }
+});
+$("figure").addEventListener("pointermove", (event) => {
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!drag.moved) {
+    if (Math.hypot(event.screenX - drag.sx, event.screenY - drag.sy) < DRAG_PX) return;
+    drag.moved = true;
+  }
+  dragApply(event);
+});
+$("figure").addEventListener("pointerup", (event) => {
+  if (!drag || event.pointerId !== drag.id) return;
+  // The last delivered position counts: a release that has already travelled past the 6px
+  // threshold is a drag even if no pointermove reported it, so it moves the window once (same
+  // threshold and the same dragApply as pointermove) instead of opening the book.
+  if (!drag.moved && Math.hypot(event.screenX - drag.sx, event.screenY - drag.sy) >= DRAG_PX) {
+    drag.moved = true;
+    dragApply(event);
+  }
+  const open = !drag.moved && dragHit(event) && $("book").hidden;
+  dragCancel();
+  if (open) book(true);
+});
+// A cancel/lost capture only ends the gesture of the pointer that owns it; another pointer's
+// cancel must not drop the live drag.
+$("figure").addEventListener("pointercancel", (event) => {
+  if (drag && event.pointerId === drag.id) dragCancel();
+});
+$("figure").addEventListener("lostpointercapture", (event) => {
+  if (drag && event.pointerId === drag.id) dragCancel();
+});
+$("figure").addEventListener("click", (event) => {
+  // detail 0 is Enter/Space or an assistive-technology activation; pointer clicks are already
+  // resolved by the gesture above, so a mouse click never opens the book twice.
+  if (event.detail !== 0) return;
+  if ($("book").hidden) book(true);
+});
+/* The rail is hidden whenever the menu or the book covers that side of the window. */
+function syncRail() {
+  $("rail").hidden = !$("menu").hidden || !$("book").hidden;
 }
 function book(open) {
+  if (open) {
+    menuClose(false);
+    dragCancel();
+  }
   $("book").hidden = !open;
+  $("figure").setAttribute("aria-expanded", String(open));
   $("stage").inert = open;
-  $("open").setAttribute("aria-expanded", String(open));
-  $(open ? "pets" : "open").focus();
+  syncRail();
+  // Thumbnails only load (and only animate) while the book is open.
+  window.PetGallery?.setOpen(open);
+  // Opening lands on the size slider, the first control of the section, and closing returns to the
+  // pet itself; a mouse-driven return does not expand the white strip, because the strip only opens
+  // for :hover or :focus-visible. The removed pet <select> is never a focus target any more.
+  const target = $(open ? "petSize" : "figure");
+  if (target && typeof target.focus === "function") target.focus({ preventScroll: true });
 }
-$("open").onclick = () => book(true);
+/* In-widget two-item action menu: replaces the native Window menu on the pet. */
+let menuAnchor = null;
+function menuPlace() {
+  const menu = $("menu");
+  const rect = menuAnchor?.getBoundingClientRect?.();
+  const gap = 6;
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  const maxX = Math.max(gap, window.innerWidth - width - gap);
+  const maxY = Math.max(gap, window.innerHeight - height - gap);
+  const x = rect ? rect.left : (window.innerWidth - width) / 2;
+  const y = rect ? rect.bottom + 4 : (window.innerHeight - height) / 2;
+  menu.style.left = `${Math.round(Math.min(Math.max(x, gap), maxX))}px`;
+  menu.style.top = `${Math.round(Math.min(Math.max(y, gap), maxY))}px`;
+}
+function menuOpen(anchor) {
+  dragCancel();
+  menuAnchor = anchor || $("petDock");
+  $("menu").hidden = false;
+  menuPlace();
+  syncRail();
+  $("menuSettings").focus({ preventScroll: true });
+}
+function menuClose(restore = true) {
+  if (!$("menu").hidden) {
+    $("menu").hidden = true;
+    menuAnchor = null;
+    if (restore) $("miniSettings").focus({ preventScroll: true });
+  }
+  syncRail();
+}
+function menuItems() {
+  return [$("menuSettings"), $("menuHide")];
+}
+function showHint(value) {
+  const out = $("hint");
+  clearTimeout(hintTimer);
+  out.textContent = value || "";
+  out.hidden = !value;
+  if (value) hintTimer = setTimeout(() => { out.hidden = true; }, HINT_MS);
+}
+let hiding = false;
+async function hidePanel() {
+  // ui.closePanel is the confirmed host channel; a second click while it is in flight is ignored.
+  if (hiding) return;
+  hiding = true;
+  menuClose(false);
+  try {
+    await call("ui.closePanel");
+  } catch {
+    // The panel stays open on failure; focus returns to the pet instead of a collapsed strip button.
+    showHint(words.hideFailed);
+    if ($("book").hidden) $("figure").focus({ preventScroll: true });
+  } finally {
+    hiding = false;
+  }
+}
+function anchorOf(event) {
+  const bar = event.target?.closest?.("#bar");
+  if (bar) return bar;
+  const active = document.activeElement;
+  return active && $("petDock").contains(active) ? active : $("petDock");
+}
+$("petDock").addEventListener("contextmenu", (event) => {
+  // The host listens on window in the bubble phase and ignores defaultPrevented, so the pet's own
+  // right-click must stop propagation as well as cancel the default.
+  event.preventDefault();
+  event.stopPropagation();
+  menuOpen(anchorOf(event));
+});
+/* Settings and the menu stay client-side: no host system menu, and no pet menu from the book. */
+for (const id of ["menu", "book"]) {
+  $(id).addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+}
+/* Keyboard equivalent of the right-click menu, for any focused control inside the dock. */
+$("petDock").addEventListener("keydown", (event) => {
+  if (!((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu")) return;
+  event.preventDefault();
+  menuOpen(anchorOf(event));
+});
+$("menu").addEventListener("keydown", (event) => {
+  const items = menuItems();
+  const index = items.indexOf(document.activeElement);
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    items[(index + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  } else if (event.key === "Home" || event.key === "End") {
+    event.preventDefault();
+    items[event.key === "Home" ? 0 : items.length - 1].focus();
+  } else if (event.key === "Tab") {
+    menuClose(false);
+  }
+});
+$("menu").addEventListener("focusout", (event) => {
+  if (event.relatedTarget && !$("menu").contains(event.relatedTarget)) menuClose(false);
+});
+window.addEventListener(
+  "pointerdown",
+  (event) => {
+    const menu = $("menu");
+    if (!menu.hidden && !menu.contains(event.target)) menuClose(false);
+  },
+  true,
+);
+$("menuSettings").onclick = () => book(true);
+$("menuHide").onclick = () => void hidePanel();
+$("miniSettings").onclick = () => book(true);
+$("hide").onclick = () => void hidePanel();
 $("close").onclick = () => book(false);
-window.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && !$("book").hidden) book(false);
+/* Pointer jump: one real bounce on entry, looping only while idle and still hovered. */
+let hovering = false, jumping = false, jumpTicks = 0;
+function jumpStart() {
+  if (reduce.matches || jumping) return;
+  jumping = true;
+  jumpTicks = 0;
+  frame = 0;
+  $("stage").classList.add("jump");
+}
+function jumpEnd() {
+  if (!jumping) return;
+  jumping = false;
+  jumpTicks = 0;
+  frame = 0;
+  $("stage").classList.remove("jump");
+}
+$("petDock").addEventListener("pointerenter", () => {
+  hovering = true;
+  jumpStart();
+});
+$("petDock").addEventListener("pointerleave", () => {
+  hovering = false;
+  jumpEnd();
+});
+reduce.addEventListener?.("change", () => { if (reduce.matches) jumpEnd(); });
+/* No renderer-side focus/blur inference: dragging or refocusing the window must never open the
+   book. It opens only from the explicit entries below (pet activation, right-click Settings, the
+   launcher payload, openRequest/pet.attach from the host) plus Escape to close. */
+window.addEventListener("blur", () => {
+  dragCancel();
+  menuClose(false);
+});
+window.pluginBridge.on?.("launcher:payload", () => book(true));
+window.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (!$("menu").hidden) {
+    event.preventDefault();
+    menuClose();
+  } else if (!$("book").hidden) book(false);
 });
 function message(value, error = false) {
   $("message").textContent = value;
@@ -127,38 +425,314 @@ $("zip").onchange = async () => {
     $("zip").value = "";
   }
 };
-$("pets").onchange = () =>
-  call("pet.choose", { id: $("pets").value }).catch((e) =>
-    message(e.message, true),
-  );
+/* ---- Pet size: live preview while dragging, one serialized write per release ------------- */
+const clampSize = (value) => {
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return 100;
+  return Math.min(150, Math.max(60, n));
+};
+let sizeCommitted = 100;
+let sizeWriting = false;
+let sizeQueued = null;
+let sizeTouching = false;
+function applySize(value) {
+  const pct = clampSize(value);
+  // 100% keeps the original 144px dock base; 60% = 86.4px, 150% = 216px, still clipped by the
+  // viewport (and by the rail/white-strip margins in CSS). The strip and the bubble never scale.
+  document.documentElement.style.setProperty("--pet-size", `${(pct * 144) / 100}px`);
+  document.documentElement.style.setProperty("--pet-factor", String(pct / 150));
+  const slider = $("petSize");
+  if (slider.value !== String(pct)) slider.value = String(pct);
+  slider.setAttribute("aria-valuetext", `${pct}%`);
+  const out = $("sizeValue");
+  if (out.textContent !== `${pct}%`) out.textContent = `${pct}%`;
+}
+async function writeSize(value) {
+  const pct = clampSize(value);
+  if (sizeWriting) {
+    // Only the newest queued size survives, so two releases can never land out of order.
+    sizeQueued = pct;
+    return;
+  }
+  sizeWriting = true;
+  let current = pct;
+  try {
+    while (current !== null) {
+      sizeQueued = null;
+      try {
+        await call("pet.size", { percent: current });
+        sizeCommitted = current;
+      } catch (e) {
+        // Recover: the slider returns to the last accepted size and the reason is shown.
+        sizeQueued = null;
+        applySize(sizeCommitted);
+        message(e?.message || words.sizeFailed, true);
+      }
+      current = sizeQueued;
+    }
+  } finally {
+    sizeWriting = false;
+  }
+}
+$("petSize").addEventListener("input", () => {
+  // Dragging previews immediately; nothing is written until the gesture settles.
+  sizeTouching = true;
+  applySize($("petSize").value);
+});
+$("petSize").addEventListener("change", () => {
+  sizeTouching = false;
+  // Normalize the committed value right away (an out-of-range value becomes 60 or 150) instead of
+  // waiting for the next poll, then persist that integer once.
+  const pct = clampSize($("petSize").value);
+  applySize(pct);
+  void writeSize(pct);
+});
+for (const type of ["pointerup", "pointercancel", "keyup", "blur"]) {
+  $("petSize").addEventListener(type, () => {
+    sizeTouching = false;
+  });
+}
+$("resetSize").onclick = () => {
+  sizeTouching = false;
+  applySize(100);
+  void writeSize(100);
+};
+applySize(100);
+
+/* ---- Pet grid: real buttons with aria-pressed, thumbnails from the pet's own idle row ------ */
+const SOURCE_KEYS = new Set(["builtin", "petdex", "codex", "zip", "unknown"]);
+const SOURCE_COPY = {
+  builtin: "srcBuiltin",
+  petdex: "srcPetdex",
+  codex: "srcCodex",
+  zip: "srcZip",
+  unknown: "srcUnknown",
+};
+const cards = new Map();
+let lastPets = null;
+let activeId = "";
+let choosing = 0;
+function sourceOf(pet) {
+  if (pet?.id === "sprout") return "builtin";
+  return SOURCE_KEYS.has(pet?.source) ? pet.source : "unknown";
+}
+function descOf(pet) {
+  const text = typeof pet?.description === "string" ? pet.description.trim() : "";
+  // Names and descriptions are written with textContent only; a pet without a description shows
+  // its localized source instead.
+  return text ? text.slice(0, 240) : words[SOURCE_COPY[sourceOf(pet)]] || words.srcUnknown;
+}
+function paintMedia(container, pet) {
+  const source = sourceOf(pet);
+  const revision = typeof pet?.revision === "string" ? pet.revision : "";
+  // The revision is part of the key: a re-import that reuses the pet id but ships a new sheet has
+  // to replace the media node, which also makes the gallery reload the thumbnail.
+  if (
+    container.dataset.media === source &&
+    container.dataset.petId === pet.id &&
+    container.dataset.revision === revision
+  )
+    return;
+  window.PetGallery?.forget(container.firstElementChild);
+  let node;
+  if (source === "builtin") {
+    // The dock sprite owns the #moss id, so the thumbnail is a clone with every id stripped: the
+    // document never carries duplicate ids and no id rule leaks into the thumbnail.
+    node = $("moss").cloneNode(true);
+    node.removeAttribute("id");
+    node.removeAttribute("style");
+    node.querySelectorAll("[id]").forEach((child) => child.removeAttribute("id"));
+    node.setAttribute("aria-hidden", "true");
+    node.setAttribute("focusable", "false");
+  } else {
+    node = document.createElement("canvas");
+    node.setAttribute("aria-hidden", "true");
+  }
+  node.classList.add("petMedia");
+  container.replaceChildren(node);
+  container.dataset.media = source;
+  container.dataset.petId = pet.id;
+  container.dataset.revision = revision;
+  if (node.localName === "canvas") window.PetGallery?.watch(node, pet.id);
+}
+function setActive(id) {
+  activeId = typeof id === "string" ? id : "";
+  for (const [key, card] of cards) {
+    const pressed = String(key === activeId);
+    if (card.button.getAttribute("aria-pressed") !== pressed) {
+      card.button.setAttribute("aria-pressed", pressed);
+    }
+  }
+  const pet = lastPets?.find((item) => item.id === activeId);
+  if (pet) paintMedia($("sizePreview"), pet);
+}
+function choosePet(id) {
+  if (!id || id === activeId) return;
+  const previous = activeId;
+  // Selecting keeps the panel open and leaves focus on the clicked card; only the pressed state
+  // changes, and a failed choice is rolled back.
+  setActive(id);
+  choosing += 1;
+  call("pet.choose", { id })
+    .catch((e) => {
+      setActive(previous);
+      message(e?.message || String(e), true);
+    })
+    .finally(() => {
+      choosing -= 1;
+    });
+}
+function cardFor(pet) {
+  let card = cards.get(pet.id);
+  if (card) return card;
+  const li = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "petCard";
+  button.dataset.petId = pet.id;
+  button.setAttribute("aria-pressed", "false");
+  const thumb = document.createElement("span");
+  thumb.className = "thumb";
+  const name = document.createElement("span");
+  name.className = "petName";
+  const desc = document.createElement("span");
+  desc.className = "petDesc";
+  button.append(thumb, name, desc);
+  li.append(button);
+  button.addEventListener("click", () => choosePet(pet.id));
+  card = { li, button, thumb, name, desc };
+  cards.set(pet.id, card);
+  return card;
+}
+function paintGrid(pets) {
+  if (!Array.isArray(pets)) return;
+  const list = pets.filter((pet) => pet && typeof pet.id === "string" && pet.id);
+  if (!list.length) return;
+  lastPets = list;
+  const grid = $("petGrid");
+  const seen = new Set();
+  list.forEach((pet, index) => {
+    seen.add(pet.id);
+    const card = cardFor(pet);
+    const name = typeof pet.name === "string" && pet.name ? pet.name : pet.id;
+    if (card.name.textContent !== name) card.name.textContent = name;
+    const desc = descOf(pet);
+    if (card.desc.textContent !== desc) card.desc.textContent = desc;
+    paintMedia(card.thumb, pet);
+    // Cards are only moved when the pet list itself changes, so a poll never rebuilds the grid,
+    // restarts a thumbnail or takes focus away.
+    const current = grid.children[index];
+    if (current !== card.li) grid.insertBefore(card.li, current || null);
+  });
+  for (const [id, card] of [...cards]) {
+    if (seen.has(id)) continue;
+    window.PetGallery?.forget(card.thumb.firstElementChild);
+    card.li.remove();
+    cards.delete(id);
+  }
+  setActive(activeId);
+}
 $("bubbles").onchange = () =>
   call("pet.bubbles", { enabled: $("bubbles").checked }).catch((e) =>
     message(e.message, true),
   );
+/* ---- Bubble rows: the task line keeps its 8s TTL; delegation is a second row in the same box --- */
+const NOTICE_STATES = new Set(["review", "failed", "idle"]);
+let bubbleShown = false,
+  delegationShown = false;
+// Both rows share one bubble container, so it stays open while either row has something to say.
+function syncBubble() {
+  $("bubble").hidden = !(bubbleShown || delegationShown);
+}
+function delegationText(item) {
+  const text = words === en ? item.textEn || item.text : item.text || item.textEn;
+  return typeof text === "string" ? text : "";
+}
+/* A running delegation stays visible for as long as it runs (no 8s TTL) and a terminal notice for
+   the 8s counted from its own notice.at, and the two are separate lines of the same span: a run
+   that is still in flight never hides a teammate's finished/failed notice. An unknown state is
+   ignored instead of guessed, and every write below is a no-op when the text did not change, so the
+   polite live region never replays on a poll. */
+function paintDelegation(value, enabled) {
+  clearTimeout(delegationTimer);
+  delegationTimer = null;
+  const feed = enabled && value && typeof value === "object" ? value : null;
+  const running = feed?.running && typeof feed.running === "object" ? feed.running : null;
+  const notice = feed?.notice && typeof feed.notice === "object" ? feed.notice : null;
+  const runningText = running ? delegationText(running).trim() : "";
+  let noticeText = "",
+    left = 0;
+  if (notice && NOTICE_STATES.has(notice.state)) {
+    const at = Number.isFinite(notice.at) ? notice.at : Date.now();
+    left = at + DELEGATION_MS - Date.now();
+    if (left > 0) noticeText = delegationText(notice).trim();
+  }
+  // The running row keeps its line first; the notice follows it while its own window is open.
+  const text = [runningText, noticeText].filter(Boolean).join("\n");
+  // data-notice keeps the running hook first, because the existing row styles read it; a terminal
+  // notice only owns the attribute once nothing is running any more.
+  const state = runningText ? "running" : noticeText ? notice.state : "";
+  const out = $("delegation");
+  delegationShown = Boolean(text);
+  if (out.textContent !== text) out.textContent = text;
+  if (out.dataset.notice !== state) out.dataset.notice = state;
+  out.hidden = !text;
+  // The 8s window belongs to the notice's own at: when it elapses this same paint runs again with
+  // the very same feed, so only the notice line disappears (the running line, the task row above it
+  // and the bubble switch stay exactly as they were) while a still-running row keeps the bubble up.
+  if (noticeText) delegationTimer = setTimeout(() => paintDelegation(value, enabled), left);
+  syncBubble();
+}
+function paintBubble(task, enabled, delegation) {
+  const text = words === en ? task.textEn || task.text : task.text;
+  const left = task.at + BUBBLE_MS - Date.now();
+  clearTimeout(bubbleTimer);
+  bubbleTimer = null;
+  bubbleShown = Boolean(enabled && text && Number.isFinite(left) && left > 0);
+  if (bubbleShown) {
+    let lead = words[task.state];
+    if (task.state === "running") lead = ["started", "title"].includes(task.kind) ? words.started : words.working;
+    if (task.state === "idle") lead = words.aborted;
+    if ($("bubbleLead").textContent !== lead) $("bubbleLead").textContent = lead || "";
+    if ($("bubbleText").textContent !== text) $("bubbleText").textContent = text;
+    bubbleTimer = setTimeout(() => { bubbleShown = false; syncBubble(); }, left);
+  }
+  // The task row is hidden, not deleted, once its own TTL is over: a delegation row that outlives it
+  // then keeps the shared bubble open without leaving stale task text behind.
+  $("bubbleLead").hidden = !bubbleShown;
+  $("bubbleText").hidden = !bubbleShown;
+  paintDelegation(delegation, enabled);
+  syncBubble();
+}
 async function render(s) {
   const p = s.pets.find((x) => x.id === s.active);
   if (!p) return;
-  const sig = JSON.stringify(s.pets);
-  if (sig !== signature) {
-    $("pets").replaceChildren(...s.pets.map((p) => new Option(p.name, p.id)));
-    signature = sig;
+  // The grid is reconciled, never rebuilt: an unchanged poll leaves buttons, thumbnails, animation
+  // and focus exactly where they are.
+  paintGrid(s.pets);
+  if (!choosing) setActive(s.active);
+  // A poll never overwrites a size the user is dragging or a write that is still in flight.
+  if (Number.isFinite(s.size)) {
+    sizeCommitted = clampSize(s.size);
+    if (!sizeWriting && !sizeTouching) applySize(sizeCommitted);
   }
-  $("pets").value = p.id;
-  $("name").textContent = p.name;
+  if (s.openRequest > openRequest) {
+    openRequest = s.openRequest;
+    if ($("book").hidden) book(true);
+  }
+  $("connection").hidden = true;
+  const status = s.defaultStatus === "loading" ? words.defaultLoading : s.defaultStatus === "unavailable" ? words.defaultUnavailable : "";
+  if ($("defaultStatus").textContent !== status) $("defaultStatus").textContent = status;
+  $("defaultStatus").hidden = !status;
   $("bubbles").checked = s.bubbles;
   if (s.task.state !== activeState) {
     activeState = Object.hasOwn(rows, s.task.state) ? s.task.state : "idle";
     frame = 0;
+    // A task that has gone back to idle while the pointer never left resumes the looping hop.
+    if (activeState === "idle" && hovering && !reduce.matches) jumpStart();
   }
   $("stage").dataset.state = activeState;
-  $("pose").textContent = words[activeState];
-  const text = words === en ? s.task.textEn || s.task.text : s.task.text;
-  const visible =
-    s.bubbles &&
-    text &&
-    (Date.now() - s.task.at < 14000 || activeState === "waiting");
-  if ($("bubble").textContent !== text) $("bubble").textContent = text || "";
-  $("bubble").hidden = !visible;
+  paintBubble(s.task, s.bubbles, s.delegation);
   const j = s.job;
   if (j?.status === "decode") {
     busy(true);
@@ -204,19 +778,77 @@ async function render(s) {
     frame = 0;
   }
 }
-const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+/* Window movement: the rail drags natively and the pet drag calls window.moveTo, so this samples
+   screenX/screenY for both. Any 1px+ displacement plays a directional run; vertical-only travel
+   keeps the last horizontal direction; motion lingers for a short settling interval. */
+const RUN = { right: 1, left: 2, frames: 8 };
+const MOVE_SAMPLE_MS = 100;
+const MOVE_SETTLE_MS = 360;
+const motion = { x: null, y: null, dir: "right", until: 0 };
+function sampleMotion() {
+  const x = Number(window.screenX) || 0;
+  const y = Number(window.screenY) || 0;
+  if (motion.x === null) {
+    motion.x = x;
+    motion.y = y;
+    return;
+  }
+  const dx = x - motion.x;
+  const dy = y - motion.y;
+  motion.x = x;
+  motion.y = y;
+  if (dx || dy) {
+    if (dx) motion.dir = dx > 0 ? "right" : "left";
+    motion.until = Date.now() + MOVE_SETTLE_MS;
+  }
+}
+const motionTimer = setInterval(sampleMotion, MOVE_SAMPLE_MS);
+function walkStop() {
+  $("stage").classList.remove("walk", "walk-left");
+  frame = 0;
+}
 const anim = setInterval(() => {
-  if ($("atlas").hidden || document.hidden) return;
-  const [row, n] = rows[activeState];
-  const col = reduce.matches ? 0 : frame++ % n;
-  $("atlas").style.backgroundPosition =
+  if (document.hidden) return;
+  const still = reduce.matches;
+  const walking = !still && Date.now() <= motion.until;
+  const stage = $("stage");
+  if (walking) {
+    // Running outranks the hover hop; the task state itself is left untouched.
+    jumpEnd();
+    stage.classList.add("walk");
+    stage.classList.toggle("walk-left", motion.dir === "left");
+  } else if (stage.classList.contains("walk")) walkStop();
+  let jumpingNow = !walking && jumping && !still;
+  if (jumpingNow) {
+    jumpTicks += 1;
+    // Idle keeps looping while the pointer stays; a task gets one brief hop and drops back to its
+    // own pose as soon as the fifth jump frame has been shown (never a sixth, stale frame).
+    if (jumpTicks > JUMP.frames && !(hovering && activeState === "idle")) {
+      jumpEnd();
+      jumpingNow = false;
+    }
+  }
+  const [baseRow, baseFrames] = rows[activeState];
+  const row = walking ? RUN[motion.dir] : jumpingNow ? JUMP.row : baseRow;
+  const count = walking ? RUN.frames : jumpingNow ? JUMP.frames : baseFrames;
+  const col = still ? 0 : frame++ % count;
+  const atlas = $("atlas");
+  if (atlas.hidden) return;
+  atlas.style.backgroundPosition =
     `${(col * 100) / 7}% ${(row * 100) / (atlasRows - 1)}%`;
 }, 145);
 async function poll() {
   try {
+    if (!attached) {
+      const info = await call("pet.attach");
+      openRequest = info.openRequest;
+      attached = true;
+      if (info.openBook) book(true);
+    }
     await render(await call("pet.state"));
-  } catch (e) {
-    $("pose").textContent = words.offline;
+  } catch {
+    $("connection").textContent = words.offline;
+    $("connection").hidden = false;
   } finally {
     if (!stopped) timer = setTimeout(poll, 450);
   }
@@ -231,7 +863,14 @@ window.addEventListener(
   () => {
     stopped = true;
     clearTimeout(timer);
+    clearTimeout(bubbleTimer);
+    clearTimeout(delegationTimer);
+    clearTimeout(hintTimer);
     clearInterval(anim);
+    clearInterval(motionTimer);
+    walkStop();
+    dragCancel();
+    window.PetGallery?.stop();
   },
   { once: true },
 );

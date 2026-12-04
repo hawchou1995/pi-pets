@@ -5,6 +5,7 @@ const zlib = require("node:zlib");
 const test = require("node:test");
 const { fromCode, fromZip, parseCode } = require("../package/lib/import.cjs");
 const { crc32 } = require("../package/lib/zip.cjs");
+const { MAX_DESCRIPTION } = require("../package/lib/atlas.cjs");
 
 function pngChunk(type, data) {
   const typeBytes = Buffer.from(type, "ascii");
@@ -246,4 +247,58 @@ test("ZIP rejects unsafe manifest asset paths and image canvas or container dama
     { name: "pet.json", bytes: manifest("Damaged PNG", "spritesheet.png") },
     { name: "spritesheet.png", bytes: damaged },
   ])), /CRC|PNG/);
+});
+
+function manifestWith(extra, name = "Pet", sprite = "spritesheet.webp") {
+  return Buffer.from(JSON.stringify({ id: "pet", displayName: name, spritesheetPath: sprite, ...extra }));
+}
+
+test("ZIP imports carry a sanitized manifest description and only a reliable ecosystem source", () => {
+  const pack = (petManifest) =>
+    makeZip([
+      { name: "pet.json", bytes: petManifest },
+      { name: "spritesheet.webp", bytes: webp },
+    ]);
+  const described = fromZip(pack(manifestWith({ description: "A sleepy desktop cat.\u0001  Purrs softly." }, "Sleepy")));
+  assert.equal(described.description, "A sleepy desktop cat. Purrs softly.");
+  assert.equal(described.source, "zip");
+  assert.equal(described.name, "Sleepy");
+  assert.match(described.id, /^zip:[a-f0-9]{64}$/);
+
+  assert.equal(fromZip(pack(manifestWith({ summary: "Summary text" }, "Summary Pet"))).description, "Summary text");
+  const nested = fromZip(pack(manifestWith({ metadata: { description: "Nested description", source: "petdex" } }, "Nested")));
+  assert.equal(nested.description, "Nested description");
+  assert.equal(nested.source, "petdex");
+  assert.equal(fromZip(pack(manifestWith({ source: "Codex" }, "Codex Pet"))).source, "codex");
+  assert.equal(fromZip(pack(manifestWith({ source: "boba" }, "No Source"))).source, "zip");
+  const bare = fromZip(pack(manifestWith({}, "Bare")));
+  assert.equal(bare.description, null);
+  assert.equal(bare.source, "zip");
+  assert.equal(fromZip(pack(manifestWith({ description: "x".repeat(400) }, "Long"))).description.length, MAX_DESCRIPTION);
+});
+
+test("code imports carry their source and a sanitized manifest description", async () => {
+  const script = Buffer.from([
+    "https://assets.petdex.dev/curated/boba/petjson.json",
+    "https://assets.petdex.dev/curated/boba/sprite.webp",
+  ].join("\n"));
+  const petdex = await fromCode("boba", "petdex", async (url) => {
+    if (url === "https://petdex.dev/api/install/boba") return script;
+    if (url.endsWith(".json")) return manifestWith({ description: "Petdex description" }, "Boba");
+    return webp;
+  });
+  assert.equal(petdex.id, "petdex:boba");
+  assert.equal(petdex.source, "petdex");
+  assert.equal(petdex.description, "Petdex description");
+
+  const codex = await fromCode("ikkun", "codex", async (url) => {
+    if (url === "https://codex-pet.org/api/pets/ikkun") {
+      return Buffer.from(JSON.stringify({ pet: { slug: "ikkun", name: "Ikkun" } }));
+    }
+    if (url.endsWith("/pet.json")) return manifestWith({ summary: "Codex summary" }, "Ikkun");
+    return webp;
+  });
+  assert.equal(codex.id, "codex:ikkun");
+  assert.equal(codex.source, "codex");
+  assert.equal(codex.description, "Codex summary");
 });

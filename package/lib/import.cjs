@@ -1,7 +1,7 @@
 "use strict";
 
 const { createHash } = require("node:crypto");
-const { displayName, readManifest, validateSprite } = require("./atlas.cjs");
+const { displayName, manifestDescription, readManifest, validateSprite } = require("./atlas.cjs");
 const { unzip } = require("./zip.cjs");
 
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
@@ -133,6 +133,16 @@ function safeManifestSpritePath(value) {
   return normalized;
 }
 
+const ZIP_SOURCES = new Set(["petdex", "codex"]);
+function zipSource(manifest) {
+  for (const value of [manifest && manifest.source, manifest && manifest.metadata && manifest.metadata.source]) {
+    if (typeof value !== "string") continue;
+    const normalized = value.trim().toLowerCase();
+    if (ZIP_SOURCES.has(normalized)) return normalized;
+  }
+  return "zip";
+}
+
 function buildResult(source, code, manifest, spriteBytes, fallbackName, spritePath) {
   const safePath = safeManifestSpritePath(spritePath || manifest.spritesheetPath);
   const info = validateSprite(spriteBytes, safePath);
@@ -141,6 +151,8 @@ function buildResult(source, code, manifest, spriteBytes, fallbackName, spritePa
     name: displayName(manifest, fallbackName || code),
     mime: info.mime,
     bytes: spriteBytes,
+    description: manifestDescription(manifest),
+    source,
   };
 }
 
@@ -214,6 +226,8 @@ function fromZip(buffer) {
     name: displayName(manifest, manifest.id || "ZIP pet"),
     mime: info.mime,
     bytes: spriteEntry.bytes,
+    description: manifestDescription(manifest),
+    source: zipSource(manifest),
   };
 }
 

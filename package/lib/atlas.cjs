@@ -217,4 +217,24 @@ function displayName(manifest, fallback) {
   return name;
 }
 
-module.exports = { MAX_SPRITE_BYTES, displayName, readManifest, validateSprite };
+const MAX_DESCRIPTION = 280;
+
+function cleanDescription(value, limit = MAX_DESCRIPTION) {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return clean ? clean.slice(0, limit) : null;
+}
+
+function manifestDescription(manifest) {
+  if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) return null;
+  for (const box of [manifest, manifest.metadata]) {
+    if (!box || typeof box !== "object" || Array.isArray(box)) continue;
+    for (const field of ["description", "summary"]) {
+      const value = cleanDescription(box[field]);
+      if (value) return value;
+    }
+  }
+  return null;
+}
+
+module.exports = { MAX_DESCRIPTION, MAX_SPRITE_BYTES, cleanDescription, displayName, manifestDescription, readManifest, validateSprite };
