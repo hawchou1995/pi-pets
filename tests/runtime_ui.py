@@ -31,9 +31,13 @@ with tempfile.TemporaryDirectory(dir=os.getenv('PI_SCRATCH_DIR')) as data, sync_
         page.wait_for_timeout(1400)
         assert page.locator('#sizeValue').text_content().strip()=='130%',page.locator('#sizeValue').text_content()
         w130=page.evaluate(dock);assert 1.2<=w130/w100<=1.4,(w100,w130)
-        pose="getComputedStyle(document.getElementById('atlas')).backgroundPositionY"
-        page.locator('#figure').hover();page.wait_for_timeout(400);assert page.evaluate(pose)!='0%',page.evaluate(pose)
-        page.mouse.move(2,2);page.wait_for_timeout(300);assert page.evaluate(pose)=='0%',page.evaluate(pose)
+        atlas=page.locator('#atlas')
+        page.locator('#figure').hover()
+        expect(atlas).to_have_css('background-position-y','50%',timeout=3500)  # jump row 4 of 9
+        page.mouse.move(2,2)
+        page.wait_for_timeout(300)
+        expect(atlas).to_have_css('background-position-y','50%',timeout=300)
+        expect(atlas).to_have_css('background-position-y','0%',timeout=3500)  # all three jumps finish
         # Window focus alone no longer opens the book (host refocus must stay inert); the explicit
         # click on the pet button is the only client-side entry.
         page.evaluate("dispatchEvent(new Event('blur'));dispatchEvent(new Event('focus'))");page.wait_for_timeout(600);expect(page.locator('#book')).to_be_hidden()

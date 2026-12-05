@@ -139,7 +139,7 @@ button {
 #petDock #rail {
   position: absolute;
   top: 8%;
-  right: -8px;
+  left: 100%;
   z-index: 2;
   width: 8px;
   height: 62%;
@@ -206,6 +206,48 @@ button {
 #bar button:hover {
   background: var(--leaf);
 }
+/* ---- Edge docking: pet flush with the display edge the window has reached -------------------- */
+/* widget.js sets data-edge-x / data-edge-y on #stage from screen.availLeft/Top/Width and
+   screenX/screenY. Both attributes are independent of data-state and of the jump/walk gesture
+   classes, and the normal layout above is untouched: the pet stays centred at the bottom with the
+   same 12/10/30 padding. Left/right: the dock takes that side of the stage, that side's padding is
+   dropped and the shift compensates a host that let the window travel past the edge, so the #figure
+   box - not just the transparent sheet edges - is what lands on the screen edge. */
+#stage[data-edge-x="left"] {
+  padding-left: 0;
+}
+#stage[data-edge-x="left"] #petDock {
+  align-self: flex-start;
+  margin-left: var(--edge-x-shift, 0px);
+}
+#stage[data-edge-x="right"] {
+  padding-right: 0;
+}
+#stage[data-edge-x="right"] #petDock {
+  align-self: flex-end;
+  margin-right: var(--edge-x-shift, 0px);
+}
+/* At the right edge the native drag rail stays on the inside without covering the pet, even
+   when the rail widens on hover. */
+#stage[data-edge-x="right"] #petDock #rail {
+  left: auto;
+  right: 100%;
+}
+/* Top edge: the pet moves above the bubble/hint through flex order alone (the DOM order the polite
+   live region reads is untouched), it has no top padding of its own, and the rows below it clear
+   the 26px hover strip that unfolds under the dock, so a prompt never covers the controls. */
+#stage[data-edge-y="top"] {
+  padding-top: 0;
+  justify-content: flex-start;
+}
+#stage[data-edge-y="top"] #petDock {
+  order: -1;
+  margin-top: var(--edge-y-shift, 0px);
+}
+#stage[data-edge-y="top"] #bubble,
+#stage[data-edge-y="top"] #hint {
+  margin-top: 30px;
+}
 #moss,
 #atlas {
   width: 100%;
@@ -249,9 +291,11 @@ button {
     transform: rotate(7deg);
   }
 }
-/* Pointer jump: the real bouncy hop for the built-in sprite. Imported pets use atlas row 4. */
+/* Pointer hop: the real bouncy hop for the built-in sprite. Imported pets use atlas row 4. The
+   gesture is fixed at three passes (each pass returns to the neutral pose), so it always finishes
+   inside the renderer's own 15-tick window instead of looping forever. */
 #stage.jump #moss {
-  animation: bounce 0.36s ease-in-out infinite;
+  animation: bounce 0.36s ease-in-out 3;
 }
 @keyframes bounce {
   40% {
@@ -260,23 +304,34 @@ button {
   75% {
     transform: translateY(0) scale(0.96, 1.04);
   }
+  100% {
+    transform: none;
+  }
 }
 /* Directional run while the window is actually travelling (detected from window.screenX/Y).
-   Imported pets use atlas row 1 right / row 2 left with 8 frames; the built-in sprite leans. */
+   Imported pets use atlas row 1 right / row 2 left with 8 frames; the built-in sprite leans for
+   three closed-loop passes (one 0.6s round trip each), so the third pass ends on the neutral pose
+   rather than on the leaning `alternate` endpoint. */
 #stage.walk #moss {
-  animation: runRight 0.3s ease-in-out infinite alternate;
+  animation: runRight 0.6s ease-in-out 3;
 }
 #stage.walk.walk-left #moss {
   animation-name: runLeft;
 }
 @keyframes runRight {
-  to {
+  50% {
     transform: translateX(2px) translateY(-3px) rotate(2deg);
+  }
+  100% {
+    transform: none;
   }
 }
 @keyframes runLeft {
-  to {
+  50% {
     transform: translateX(-2px) translateY(-3px) rotate(-2deg);
+  }
+  100% {
+    transform: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

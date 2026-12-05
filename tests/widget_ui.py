@@ -1,4 +1,4 @@
-"""Renderer acceptance: real pet button (click opens settings, 6px+ drag moves the window), side drag rail fallback, keyboard/menu entries, host contextmenu sentinel, bubbles, card grid, size slider, imports."""
+"""Renderer acceptance: real pet button (click opens settings, 6px+ drag moves the window), side drag rail fallback, keyboard/menu entries, host contextmenu sentinel, bubbles, card grid, size slider, imports, edge docking against a faked screen work area (left/right/top flush via data-edge-x/y, right rail mirrored inside, top bubble clear of the expanded strip)."""
 from pathlib import Path
 import os, re
 from playwright.sync_api import sync_playwright, expect
@@ -17,6 +17,10 @@ with sync_playwright() as pw:
       window.__pos = {x: 60, y: 40};
       try { Object.defineProperty(window, 'screenX', {configurable:true, get: () => window.__pos.x}); } catch (e) {}
       try { Object.defineProperty(window, 'screenY', {configurable:true, get: () => window.__pos.y}); } catch (e) {}
+      // Playwright otherwise reports the 285px widget viewport as the entire physical display.
+      for (const [key, value] of Object.entries({availLeft:-1920, availTop:-1000, availWidth:3840, availHeight:2080})) {
+        Object.defineProperty(screen, key, {configurable:true, value});
+      }
       // Simulated window.moveTo: records the requested screen coordinates and mirrors them into the
       // sampled screenX/screenY. A recorded call proves the renderer asked for a native move; it is
       // not proof that the real window moved.
@@ -234,28 +238,51 @@ with sync_playwright() as pw:
     # "stopped at the dock" and not "no listener at all".
     page.evaluate("window.dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))")
     assert page.evaluate('window.__ctx.length') == 1, page.evaluate('window.__ctx')
-    # Pointer jump: idle keeps hopping while the pointer stays; leaving restores the pose at once.
+    # Let the travel segment triggered by the moveTo drags finish its three passes first, so the
+    # hover gesture below starts from a clean stage.
+    page.clock.run_for(3600)
+    # Hover is one fixed gesture: a real entrance plays the hop clip exactly three passes (5 jump
+    # frames x 3 on the 145ms ticker = 15 ticks) and then hands the pose back to the live state.
     page.locator('#figure').hover(); expect(stage).to_have_class(jump)
+    expect(page.locator('#moss')).to_have_css('animation-iteration-count', '3')
+    # Re-enter before the first Moss clip completes; the CSS animation must be a new instance.
+    page.evaluate("""() => {
+      window.firstMossBounce = document.getElementById('moss').getAnimations()
+        .find(a => a.animationName === 'bounce');
+      window.firstMossBounce.pause();
+    }""")
+    page.mouse.move(3, 3); page.locator('#figure').hover()
+    assert page.evaluate("""() => document.getElementById('moss').getAnimations()
+      .some(a => a.animationName === 'bounce' && a !== window.firstMossBounce)""")
     page.clock.run_for(1200); expect(stage).to_have_class(jump)
-    page.mouse.move(3, 3); expect(stage).not_to_have_class(jump)
-    # During a real task the jump is a single brief bounce; state and bubble are untouched.
+    page.clock.run_for(1200); expect(stage).not_to_have_class(jump)
+    # Leaving mid-clip never truncates it: the three passes still finish with the pointer gone.
+    page.mouse.move(3, 3)
+    page.locator('#figure').hover(); page.clock.run_for(400); page.mouse.move(3, 3)
+    expect(stage).to_have_class(jump)
+    page.clock.run_for(2400); expect(stage).not_to_have_class(jump)
+    # During a real task the same fixed clip runs; the task state and its bubble are untouched.
     page.evaluate("sample.task={state:'running',kind:'started',text:'导出报表：测试数据',at:Date.now()}")
     page.clock.run_for(500)
     expect(stage).to_have_attribute('data-state', 'running'); expect(page.locator('#bubble')).to_be_visible()
     page.locator('#figure').hover(); expect(stage).to_have_class(jump)
-    page.clock.run_for(1500)
+    page.clock.run_for(2400)
     expect(stage).not_to_have_class(jump)
     expect(stage).to_have_attribute('data-state', 'running')
     expect(page.locator('#bubble')).to_be_visible()
-    # A task that falls back to idle while the pointer never left resumes the looping hop.
+    # No idle/task transition replays it: the pointer never left and nothing restarts the hop.
     page.evaluate("sample.task={state:'idle',kind:'aborted',text:'',at:0}")
-    page.clock.run_for(600); expect(stage).to_have_class(jump)
-    page.mouse.move(3, 3); expect(stage).not_to_have_class(jump)
-    # Reduced motion: no jump at all.
-    page.mouse.move(3, 3); page.emulate_media(reduced_motion='reduce')
-    page.locator('#figure').hover(); page.clock.run_for(400)
+    page.clock.run_for(600); expect(stage).not_to_have_class(jump)
+    # Reduced motion cancels an in-flight clip at once and never replays it once it is restored.
+    page.mouse.move(3, 3)
+    page.locator('#figure').hover(); page.clock.run_for(300)
+    expect(stage).to_have_class(jump)
+    page.emulate_media(reduced_motion='reduce')
     expect(stage).not_to_have_class(jump)
-    page.mouse.move(3, 3); page.emulate_media(reduced_motion='no-preference')
+    expect(page.locator('#moss')).to_have_css('animation-name', 'none')
+    page.emulate_media(reduced_motion='no-preference'); page.clock.run_for(600)
+    expect(stage).not_to_have_class(jump)
+    page.mouse.move(3, 3); page.clock.run_for(300)
     # Idle atlas keeps its own animation (row 0, six frames): successive ticks advance the column.
     # Reduced motion freezes it on the first column of the idle row instead of animating.
     page.evaluate("() => { sample.pets=[{id:'boba',name:'Boba',revision:'r1',source:'petdex'}]; sample.active='boba'; sample.task={state:'idle',text:'',at:0}; }")
@@ -277,8 +304,9 @@ with sync_playwright() as pw:
     assert page.evaluate(column) == '0%', page.evaluate(column)
     page.clock.run_for(300); assert page.evaluate(column) == '0%', page.evaluate(column)
     page.emulate_media(reduced_motion='no-preference'); page.clock.run_for(300)
-    # Directional run: the sampled window position drives the run rows; the task state and its
-    # bubble are untouched. Imported pets use atlas row 1 right / row 2 left with 8 frames.
+    # Directional travel: every motion segment plays its own run clip three times (8 frames x 3 =
+    # 24 ticks of 145ms) on the imported sheet's rows (1 = right, 2 = left). Each trigger starts at
+    # frame 0, a same-direction continuation never restarts it, and reduce draws none of it.
     page.evaluate('''() => {
       sample.pets = [{id:'boba', name:'Boba', revision:'r1'}];
       sample.active = 'boba';
@@ -286,31 +314,83 @@ with sync_playwright() as pw:
     }''')
     page.clock.run_for(600); expect(page.locator('#atlas')).to_be_visible()
     row = "() => document.getElementById('atlas').style.backgroundPosition.split(' ')[1]"
+    page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
+
+    def cells(n):
+        # A 145ms window carries exactly one animation tick, so this gives a deterministic per-frame
+        # sample of what the atlas is actually drawing.
+        out = []
+        for _ in range(n):
+            page.clock.run_for(145)
+            out.append((page.evaluate(row), page.evaluate(column)))
+        return out
+
+    def col_of(value):
+        return round(float(value.rstrip('%')) * 7 / 100)
+
+    def frame_idxs(samples, want):
+        return [col_of(c) for r, c in samples if r == want]
+
+    # One real hover entrance: the jump row (4 of 9 = 50%) draws frames [0..4] exactly three times,
+    # and the very next tick is the running pose again (row 7 = 87.5%).
+    figure_box = page.locator('#figure').bounding_box()
+    page.mouse.move(figure_box['x'] + figure_box['width'] / 2, figure_box['y'] + figure_box['height'] / 2)
+    hover_cells = cells(16)
+    assert frame_idxs(hover_cells, '50%') == [i % 5 for i in range(15)], hover_cells
+    assert hover_cells[-1][0] == '87.5%', hover_cells
+    # Right travel: row 1 for 24 ticks from frame 0, one trigger for the whole continuous segment.
+    # The pointer keeps travelling right through every window, so the finished clip must not be
+    # restarted by the same-direction continuation: the tail windows show the running pose again.
     page.evaluate('window.__pos.x += 14')            # window dragged right
-    page.clock.run_for(300)
-    assert page.evaluate(row) == '12.5%', page.evaluate(row)
-    expect(stage).to_have_class(re.compile('walk'))
-    assert 'walk-left' not in (stage.get_attribute('class') or '')
+    run_r = []
+    for i in range(27):
+        if i:
+            page.evaluate('window.__pos.x += 14')    # still moving the same way
+        page.clock.run_for(145)
+        run_r.append((page.evaluate(row), page.evaluate(column)))
+        if i == 7:
+            expect(stage).to_have_class(re.compile('walk'))
+            assert 'walk-left' not in (stage.get_attribute('class') or '')
+    assert frame_idxs(run_r, '12.5%') == [i % 8 for i in range(24)], run_r
+    assert [r for r, _ in run_r[-2:]] == ['87.5%', '87.5%'], run_r
+    # A reversal inside the same segment is a new trigger: it starts again at frame 0 of the left
+    # run (row 2 = 25%) and plays its own three passes.
     page.evaluate('window.__pos.x -= 30')            # window dragged left
-    page.clock.run_for(300)
-    assert page.evaluate(row) == '25%', page.evaluate(row)
-    assert 'walk-left' in (stage.get_attribute('class') or '')
-    page.evaluate('window.__pos.y += 11')            # vertical only: keep the last direction
-    page.clock.run_for(300)
-    assert page.evaluate(row) == '25%', page.evaluate(row)
-    page.clock.run_for(900)                          # quiet: back to the running pose
+    run_l = []
+    for i in range(27):
+        if i:
+            page.evaluate('window.__pos.x -= 14')    # still moving left
+        page.clock.run_for(145)
+        run_l.append((page.evaluate(row), page.evaluate(column)))
+        if i == 7:
+            assert 'walk-left' in (stage.get_attribute('class') or '')
+    assert frame_idxs(run_l, '25%') == [i % 8 for i in range(24)], run_l
+    # Vertical-only travel keeps the last horizontal direction, and after the 360ms quiet gap the
+    # left run is a new segment that starts at its own frame 0 again.
+    page.clock.run_for(1200)
+    page.evaluate('window.__pos.y += 11')
+    vertical = cells(9)
+    cols = frame_idxs(vertical, '25%')
+    assert cols == [i % 8 for i in range(len(cols))] and len(cols) >= 6, vertical
+    page.clock.run_for(4000)                         # the clip ends: back to the running pose
     assert page.evaluate(row) == '87.5%', page.evaluate(row)
     assert 'walk' not in (stage.get_attribute('class') or '')
+    page.evaluate("sample.task = {state:'running', kind:'tool', text:'导出报表：测试数据', at:Date.now()}")
+    page.clock.run_for(500)
     expect(stage).to_have_attribute('data-state', 'running')
     expect(page.locator('#bubble')).to_be_visible()
-    # Reduced motion: the window may still travel, but no run frames are drawn.
+    # Reduced motion: the window may still travel, but no run clip is drawn or started, and
+    # restoring it never replays a cancelled one.
     page.emulate_media(reduced_motion='reduce')
     page.evaluate('window.__pos.x += 21'); page.clock.run_for(400)
     assert page.evaluate(row) == '87.5%', page.evaluate(row)
     assert 'walk' not in (stage.get_attribute('class') or '')
     expect(stage).to_have_attribute('data-state', 'running')
     page.emulate_media(reduced_motion='no-preference'); page.clock.run_for(600)
+    assert page.evaluate(row) == '87.5%', page.evaluate(row)
+    page.clock.resume()
     # Hover strip: pet + bar is one continuous region that expands into a compact pill.
+    page.mouse.move(3,3)  # the atlas exercise above intentionally left the pointer over the pet
     page.evaluate('document.activeElement && document.activeElement.blur()')
     page.wait_for_timeout(350); assert page.evaluate(bar_width) == '24px'
     page.locator('#petDock').hover()
@@ -595,4 +675,184 @@ with sync_playwright() as pw:
     assert 1.2 <= page.evaluate(preview) / p100 <= 1.4, (p100, page.evaluate(preview))
     assert net == [], net
     assert not errors, errors
-    browser.close(); print('PASS: pet button click vs 6px drag threshold with recorded window.moveTo args, cancel/lost/blur abort, keyboard detail-0 open, explicit openRequest, side drag rail fallback, host contextmenu sentinel (pet/white strip stopPropagation, one client menu only), directional run rows from stubbed screenX/Y, idle atlas frames vs reduce, card canvas idle frames vs reduce, 285x380 two-card row without horizontal overflow, hover strip 24x5 to 60x26 with a balanced gear/minus pair (24px targets, 4px gap, 28px centres), gear opens the book directly with no new-chat hint, hide bridge with local failure and figure focus, jump vs task and reduce, all six bubble kinds expire, delegation row still visible past 8s, terminal notice 8s window over a live task row, unknown notice state ignored, bubbles switch hiding the delegation row, card grid with descriptions/source and press state, size slider live/precision/clamp/reset/reload persistence (preview measured inside the reopened book), no pet thumbnail network, import entries')
+    browser.close(); print('PASS: pet button click vs 6px drag threshold with recorded window.moveTo args, cancel/lost/blur abort, keyboard detail-0 open, explicit openRequest, side drag rail fallback, host contextmenu sentinel (pet/white strip stopPropagation, one client menu only), three-pass hover hop (jump row 4 frames [0..4] x3 per 145ms tick, animation-iteration-count 3) vs task and reduce with no post-restore replay, three-pass run clips from stubbed screenX/Y (row 1 right / row 2 left, frames [0..7] x3 = 24 ticks, reverse restarts at frame 0, same-direction continuation never restarts, vertical keeps the direction, quiet gap opens a new segment), idle atlas frames vs reduce, card canvas idle frames vs reduce, 285x380 two-card row without horizontal overflow, hover strip 24x5 to 60x26 with a balanced gear/minus pair (24px targets, 4px gap, 28px centres), gear opens the book directly with no new-chat hint, hide bridge with local failure and figure focus, all six bubble kinds expire, delegation row still visible past 8s, terminal notice 8s window over a live task row, unknown notice state ignored, bubbles switch hiding the delegation row, card grid with descriptions/source and press state, size slider live/precision/clamp/reset/reload persistence (preview measured inside the reopened book), no pet thumbnail network, import entries')
+
+# ---- Edge docking: the pet is flush with the work-area edge the window has reached ----------------
+# A second page carries its own fake display: a monitor whose origin is negative on both axes, so
+# availLeft/availTop are real negative coordinates instead of the "no value" fallback, and window.__pos
+# drives screenX/screenY the way a real drag would. Every assertion below reads real layout boxes: the
+# #figure box - not the transparent sheet edges - has to land on the screen edge, and the ordinary
+# centred/bottom layout has to come back unchanged once the window leaves the edge.
+with sync_playwright() as pw2:
+    browser2 = pw2.chromium.launch(executable_path=os.getenv('CHROME_PATH') or None)
+    edge = browser2.new_page(viewport={'width': 285, 'height': 380}, locale='zh-CN')
+    edge_errors = []
+    edge.on('pageerror', lambda err: edge_errors.append(str(err)))
+    edge.add_init_script('''
+      window.__pos = {x: -1820, y: 160};
+      try { Object.defineProperty(window, 'screenX', {configurable:true, get: () => window.__pos.x}); } catch (e) {}
+      try { Object.defineProperty(window, 'screenY', {configurable:true, get: () => window.__pos.y}); } catch (e) {}
+      // The work area of a secondary display that sits left of and above the primary one: both origin
+      // fields are negative while 0 is still a legal coordinate once the fake is switched below.
+      window.__avail = {availLeft:-1920, availTop:-40, availWidth:1920, availHeight:1040};
+      for (const key of ['availLeft','availTop','availWidth','availHeight']) {
+        try { Object.defineProperty(window.screen, key, {configurable:true, get: () => window.__avail[key]}); }
+        catch (e) { Object.defineProperty(Object.getPrototypeOf(window.screen), key, {configurable:true, get: () => window.__avail[key]}); }
+      }
+      window.sample = {size:100,active:'sprout',pets:[{id:'sprout',name:'Moss',revision:'builtin',source:'builtin'}],
+                       bubbles:true,openRequest:0,task:{state:'idle',text:'',at:0},delegation:{running:null,notice:null}};
+      window.moves = []; window.hideFails = false;
+      window.moveTo = (x, y) => { window.moves.push([Number(x), Number(y)]); window.__pos = {x:x, y:y}; };
+      window.pluginBridge = {invoke: async (c,p) => {
+        if(c==='app.getAppearance') return {locale:'zh-CN'};
+        if(c==='pet.attach') return {openBook:false,openRequest:0};
+        if(c==='pet.state') return sample;
+        if(c==='pet.bubbles') {sample.bubbles=p.enabled; return true;}
+        if(c==='pet.choose') {sample.active=p.id; return true;}
+        if(c==='pet.size') {sample.size=p.percent; return true;}
+        if(c==='ui.closePanel') { if(window.hideFails) throw Error('host has no ui.closePanel'); return true; }
+        throw Error(c);
+      }};
+    ''')
+    edge.clock.install()
+    edge.goto(url)
+    edge.clock.run_for(600)
+    # The fake display is really in place; otherwise nothing below would mean anything.
+    assert edge.evaluate('screen.availLeft') == -1920, edge.evaluate('screen.availLeft')
+    assert edge.evaluate('innerWidth') == 285, edge.evaluate('innerWidth')
+    MEASURE = '''() => {
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      const stage = document.getElementById('stage'), css = getComputedStyle(stage);
+      const fig = r('figure'), rail = r('rail'), bar = r('bar');
+      return {edgeX: stage.getAttribute('data-edge-x'), edgeY: stage.getAttribute('data-edge-y'),
+              state: stage.getAttribute('data-state'), cls: stage.getAttribute('class') || '',
+              shiftX: getComputedStyle(document.getElementById('petDock')).marginLeft,
+              left: fig.left, right: fig.right, top: fig.top, bottom: fig.bottom,
+              railLeft: rail.left, railRight: rail.right,
+              barTop: bar.top, barBottom: bar.bottom, barH: bar.height,
+              padLeft: css.paddingLeft, padRight: css.paddingRight, padTop: css.paddingTop,
+              w: innerWidth, h: innerHeight};
+    }'''
+
+    def look():
+        return edge.evaluate(MEASURE)
+
+    # Normal state: unchanged centred pet at the bottom, no edge attribute, no padding change, and the
+    # edge layout stays decoupled from the task/gesture state of the stage.
+    box = look()
+    assert (box['edgeX'], box['edgeY']) == (None, None), box
+    assert (box['padLeft'], box['padRight'], box['padTop']) == ('10px', '10px', '12px'), box
+    assert abs((box['left'] + box['right']) / 2 - box['w'] / 2) <= 1, box
+    assert abs(box['bottom'] - 350) <= 1, box            # 30px bottom padding, dock height 156
+    assert box['state'] == 'idle' and 'jump' not in box['cls'] and 'walk' not in box['cls'], box
+    # 2 CSS px inside the left edge is not the edge; 1 px inside is (the tolerance is 1 CSS px).
+    edge.evaluate('window.__pos = {x: -1918, y: 160}'); edge.clock.run_for(300)
+    assert look()['edgeX'] is None, look()
+    edge.evaluate('window.__pos = {x: -1919, y: 160}'); edge.clock.run_for(300)
+    box = look()
+    assert box['edgeX'] == 'left' and box['edgeY'] is None, box
+    assert abs(box['left']) <= 0.5, box                  # #figure box on the work-area left
+    assert box['padLeft'] == '0px', box
+    assert abs(box['bottom'] - 350) <= 1, box            # bottom layout unchanged while docked left
+    # A host that lets the window travel past the edge is compensated: a 12px overshoot shows a 12px
+    # inset, so the pet stays on the usable canvas instead of being pushed off-screen.
+    edge.evaluate('window.__pos = {x: -1932, y: 160}'); edge.clock.run_for(300)
+    box = look()
+    assert box['edgeX'] == 'left', box
+    assert abs(box['left'] - 12) <= 0.5, box
+    assert box['shiftX'] == '12px', box
+    # Right edge: the pet's box is flush with the right screen edge and the native drag rail mirrors
+    # to the inside, so it is neither clipped nor over the pet.
+    edge.evaluate('window.__pos = {x: -285, y: 160}'); edge.clock.run_for(300)
+    box = look()
+    assert box['edgeX'] == 'right', box
+    assert abs(box['w'] - box['right']) <= 0.5, box
+    assert (box['padRight'], box['padLeft']) == ('0px', '10px'), box
+    assert box['railRight'] <= box['left'] + 0.5, box    # rail is fully left of the pet box
+    assert 0 <= box['railLeft'] and box['railRight'] <= box['w'], box   # and inside the window
+    # The expanded rail must grow away from the pet, not steal a strip of its hit area.
+    edge.mouse.move(box['left'] + 40, box['top'] + 40)
+    expect(edge.locator('#rail')).to_have_css('width', '10px')
+    box = look()
+    assert box['railRight'] <= box['left'] + 0.5, box
+    # Top edge: the pet moves to the top with no top padding of its own.
+    edge.evaluate('window.__pos = {x: -1200, y: -40}'); edge.clock.run_for(300)
+    box = look()
+    assert box['edgeY'] == 'top' and box['edgeX'] is None, box
+    assert abs(box['top']) <= 0.5, box
+    assert box['padTop'] == '0px', box
+    # The bubble keeps its content and TTL and sits under the pet, clear of the expanded 26px strip.
+    edge.evaluate("sample.task = {state:'running', kind:'tool', text:'导出报表：测试数据', at:Date.now()}")
+    edge.clock.run_for(600)
+    expect(edge.locator('#bubble')).to_be_visible()
+    top_box = look()
+    edge.mouse.move((top_box['left'] + top_box['right']) / 2, top_box['top'] + 40)
+    expect(edge.locator('#petDock:hover')).to_have_count(1)
+    expect(edge.locator('#bar')).to_have_css('height', '26px')
+    top = edge.evaluate('''() => {
+      const r = (id) => document.getElementById(id).getBoundingClientRect();
+      const stage = document.getElementById('stage');
+      return {figTop: r('figure').top, figBottom: r('figure').bottom,
+              barTop: r('bar').top, barBottom: r('bar').bottom, barH: r('bar').height,
+              bubbleTop: r('bubble').top, edgeY: stage.getAttribute('data-edge-y'),
+              state: stage.getAttribute('data-state'),
+              lead: document.getElementById('bubbleLead').textContent,
+              text: document.getElementById('bubbleText').textContent};
+    }''')
+    assert top['barH'] == 26, top                        # the hover strip really unfolded
+    assert top['figTop'] <= 0.5 and top['figBottom'] <= top['bubbleTop'], top
+    assert top['bubbleTop'] >= top['barBottom'] - 0.5, top
+    assert top['lead'] == '扑腾扑腾，接着干！' and top['text'] == '导出报表：测试数据', top
+    # The edge attribute does not replace the task state the animations read.
+    assert top['edgeY'] == 'top' and top['state'] == 'running', top
+    # The hint row is under the strip as well, with the bubble gone (TTL rows still own their text).
+    edge.evaluate("sample.task = {state:'idle', text:'', at:0}; window.hideFails = true")
+    edge.clock.run_for(600)
+    expect(edge.locator('#bubble')).to_be_hidden()
+    edge.locator('#petDock').hover(); edge.locator('#hide').click()
+    edge.clock.run_for(100); edge.wait_for_timeout(300)
+    hint = edge.evaluate('''() => {
+      const hint = document.getElementById('hint'), bar = document.getElementById('bar');
+      return {top: hint.getBoundingClientRect().top, hidden: hint.hidden, text: hint.textContent,
+              barBottom: bar.getBoundingClientRect().bottom, barH: bar.getBoundingClientRect().height};
+    }''')
+    assert hint['hidden'] is False and hint['text'] == '未能隐藏浮窗。', hint
+    assert hint['barH'] == 26 and hint['top'] >= hint['barBottom'] - 0.5, hint
+    edge.evaluate('window.hideFails = false')
+    # Leaving the edge restores the normal layout exactly.
+    edge.evaluate('window.__pos = {x: -1200, y: 200}'); edge.clock.run_for(300)
+    box = look()
+    assert (box['edgeX'], box['edgeY']) == (None, None), box
+    assert (box['padLeft'], box['padRight'], box['padTop']) == ('10px', '10px', '12px'), box
+    assert abs((box['left'] + box['right']) / 2 - box['w'] / 2) <= 1, box
+    assert abs(box['bottom'] - 350) <= 1, box
+    # The window is never confined to the reported work area: far outside it nothing snaps, and the
+    # pet drag still asks the host for real screen coordinates, cross-display included.
+    edge.evaluate('window.__pos = {x: -4000, y: 300}'); edge.clock.run_for(300)
+    assert (look()['edgeX'], look()['edgeY']) == (None, None), look()
+    edge.evaluate('window.__pos = {x: -1820, y: 160}; window.moves.length = 0')
+    edge.clock.run_for(200)
+    box = look()
+    # The press starts on the right half of the pet and travels left, so the pointer never leaves the
+    # viewport while the window itself is dragged outside the work area.
+    edge.mouse.move(box['left'] + 130, box['top'] + 20); edge.mouse.down()
+    edge.mouse.move(box['left'] + 130 - 140, box['top'] + 20, steps=6)
+    edge.mouse.up(); edge.clock.run_for(400)
+    moves = edge.evaluate('window.moves')
+    assert moves and moves[-1][0] < -1920, moves          # dragged outside the work area: not clamped
+    box = look()
+    assert box['edgeX'] == 'left' and abs(box['left'] - 40) <= 1, box
+    # 0 is a legal work-area coordinate and still docks; an unusable (zero-sized) work area never
+    # activates anything, even with the window sitting exactly at 0,0.
+    edge.evaluate('window.__avail = {availLeft:0, availTop:0, availWidth:1920, availHeight:1040};'
+                  ' window.__pos = {x: 0, y: 400}')
+    edge.clock.run_for(300)
+    box = look()
+    assert box['edgeX'] == 'left' and abs(box['left']) <= 0.5, box
+    edge.evaluate('window.__avail = {availLeft:0, availTop:0, availWidth:0, availHeight:0};'
+                  ' window.__pos = {x: 0, y: 0}')
+    edge.clock.run_for(300)
+    assert (look()['edgeX'], look()['edgeY']) == (None, None), look()
+    assert not edge_errors, edge_errors
+    browser2.close()
+    print('PASS: edge docking against a faked screen.availLeft/availTop/availWidth (negative origin, 0 legal, zero size inert): 2px-inside is not the edge and 1px-inside is, left/right/top set the independent stage data-edge-x/data-edge-y and put the real #figure box on the screen edge with the matching padding dropped, a 12px overshoot is compensated by a shift, the right edge mirrors the native drag rail inside the window and off the pet, the top edge orders the pet above a bubble that keeps its lead/text/TTL and stays clear of the expanded 26px strip (hint row too), leaving restores the centred bottom layout with 12/10/30 padding, a window far outside the reported work area snaps nothing, and a cross-display window.moveTo target is never clamped')

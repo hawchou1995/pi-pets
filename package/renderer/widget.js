@@ -339,31 +339,41 @@ $("menuHide").onclick = () => void hidePanel();
 $("miniSettings").onclick = () => book(true);
 $("hide").onclick = () => void hidePanel();
 $("close").onclick = () => book(false);
-/* Pointer jump: one real bounce on entry, looping only while idle and still hovered. */
-let hovering = false, jumping = false, jumpTicks = 0;
-function jumpStart() {
-  if (reduce.matches || jumping) return;
-  jumping = true;
-  jumpTicks = 0;
-  frame = 0;
-  $("stage").classList.add("jump");
+/* Pointer gestures: a real hover entrance and each travel direction play one fixed clip exactly
+   three times on the same 145ms ticker (jump row 4 x 5 frames, run row 1 right / row 2 left x 8).
+   The gesture owns its own cursor, so the base task/idle counter is never shared, a trigger always
+   rewinds to frame 0, and a finished clip hands the pose straight back to the live task state. */
+const PASSES = 3;
+let gesture = null;
+function clipStop() {
+  if (!gesture) return;
+  gesture = null;
+  $("stage").classList.remove("jump", "walk", "walk-left");
 }
-function jumpEnd() {
-  if (!jumping) return;
-  jumping = false;
-  jumpTicks = 0;
-  frame = 0;
-  $("stage").classList.remove("jump");
+function clipStart(kind, dir) {
+  // Reduced motion never starts a gesture; a running one is cancelled instead of replayed later.
+  if (reduce.matches) return;
+  const frames = kind === "run" ? RUN.frames : JUMP.frames;
+  const stage = $("stage");
+  const direction = kind === "run" ? dir : "";
+  const restartMoss = $("atlas").hidden && gesture?.kind === kind && gesture.dir === direction;
+  stage.classList.remove("jump", "walk", "walk-left");
+  // A remove/add within one event would otherwise leave the same CSS animation running.
+  if (restartMoss) void getComputedStyle($("moss")).animationName;
+  gesture = { kind, dir: direction, tick: 0, total: frames * PASSES };
+  stage.classList.add(kind === "run" ? "walk" : "jump");
+  if (direction === "left") stage.classList.add("walk-left");
 }
-$("petDock").addEventListener("pointerenter", () => {
-  hovering = true;
-  jumpStart();
-});
-$("petDock").addEventListener("pointerleave", () => {
-  hovering = false;
-  jumpEnd();
-});
-reduce.addEventListener?.("change", () => { if (reduce.matches) jumpEnd(); });
+function hoverStart() {
+  // Drag outranks hover: a live run clip (or a motion segment that is still settling) keeps its own
+  // three passes, so only a genuine new entrance with nothing travelling restarts the hop.
+  if (drag || (gesture && gesture.kind === "run")) return;
+  if (Date.now() <= motion.until) return;
+  clipStart("jump");
+}
+// One real entrance is one trigger: dwell time is irrelevant, and leaving does not truncate a clip.
+$("petDock").addEventListener("pointerenter", () => hoverStart());
+reduce.addEventListener?.("change", () => { if (reduce.matches) clipStop(); });
 /* No renderer-side focus/blur inference: dragging or refocusing the window must never open the
    book. It opens only from the explicit entries below (pet activation, right-click Settings, the
    launcher payload, openRequest/pet.attach from the host) plus Escape to close. */
@@ -728,8 +738,8 @@ async function render(s) {
   if (s.task.state !== activeState) {
     activeState = Object.hasOwn(rows, s.task.state) ? s.task.state : "idle";
     frame = 0;
-    // A task that has gone back to idle while the pointer never left resumes the looping hop.
-    if (activeState === "idle" && hovering && !reduce.matches) jumpStart();
+    // A task/idle transition never replays a gesture: only a real pointer entrance or a new travel
+    // segment starts one, and it always runs its three passes to the end.
   }
   $("stage").dataset.state = activeState;
   paintBubble(s.task, s.bubbles, s.delegation);
@@ -779,13 +789,88 @@ async function render(s) {
   }
 }
 /* Window movement: the rail drags natively and the pet drag calls window.moveTo, so this samples
-   screenX/screenY for both. Any 1px+ displacement plays a directional run; vertical-only travel
-   keeps the last horizontal direction; motion lingers for a short settling interval. */
+   screenX/screenY for both. Any 1px+ displacement plays the run clip of the travel direction;
+   vertical-only travel keeps the last horizontal direction. One direction is triggered once per
+   motion segment (a 360ms quiet gap opens the next one), a reversal starts a fresh three passes,
+   and stopping never truncates a clip that is already running. */
 const RUN = { right: 1, left: 2, frames: 8 };
 const MOVE_SAMPLE_MS = 100;
 const MOVE_SETTLE_MS = 360;
-const motion = { x: null, y: null, dir: "right", until: 0 };
+const motion = { x: null, y: null, dir: "right", armed: "", until: 0 };
+/* ---- Edge docking: the pet is flush with the display edge the window has reached ------------- */
+/* The window itself is what travels, so screenX/screenY (sampled by sampleMotion below) are compared
+   with the current display's work area. screen.availLeft/availTop are CSS px and can legitimately be
+   negative (a monitor left of / above the primary one) or 0, so every field is checked with
+   Number.isFinite instead of a truthiness fallback, and an unusable work area (missing, zero or
+   negative size) leaves the normal layout alone instead of snapping on a guess. Each edge is
+   one-sided against the work-area end with a 1 CSS px tolerance, and the window must still overlap
+   that work area, so a stale screen record or a move to another monitor never snaps the pet onto an
+   edge the window is nowhere near. A host that lets the window travel a little past the edge is
+   compensated by a shift that stays 0 at the edge, so the #figure box keeps sitting on the usable
+   canvas instead of being pushed off-screen. Nothing here moves or clamps the window itself. */
+const EDGE_PX = 1;
+let edgeX = "",
+  edgeY = "",
+  edgeShiftX = 0,
+  edgeShiftY = 0;
+const edgeShift = (value, limit) => Math.min(Math.max(value, 0), limit);
+const NO_EDGE = { x: "", y: "", sx: 0, sy: 0 };
+function edgeOf() {
+  const scr = window.screen;
+  const availLeft = Number(scr?.availLeft);
+  const availTop = Number(scr?.availTop);
+  const availWidth = Number(scr?.availWidth);
+  const availHeight = Number(scr?.availHeight);
+  const width = Number(window.innerWidth);
+  const height = Number(window.innerHeight);
+  if (![availLeft, availTop, availWidth, availHeight, width, height].every(Number.isFinite)) {
+    return NO_EDGE;
+  }
+  if (!(availWidth > 0) || !(availHeight > 0) || !(width > 0) || !(height > 0)) return NO_EDGE;
+  const left = Number(window.screenX) || 0;
+  const top = Number(window.screenY) || 0;
+  const right = left + width;
+  const bottom = top + height;
+  const workRight = availLeft + availWidth;
+  // Reached the end AND still overlapping the work area on that axis: both halves are needed, so a
+  // position on another display is never read as this display's edge.
+  const atLeft = left <= availLeft + EDGE_PX && right > availLeft;
+  const atRight = !atLeft && right >= workRight - EDGE_PX && left < workRight;
+  const atTop = top <= availTop + EDGE_PX && bottom > availTop;
+  return {
+    x: atLeft ? "left" : atRight ? "right" : "",
+    y: atTop ? "top" : "",
+    sx: atLeft ? edgeShift(availLeft - left, width) : atRight ? edgeShift(right - workRight, width) : 0,
+    sy: atTop ? edgeShift(availTop - top, height) : 0,
+  };
+}
+function syncEdge() {
+  const next = edgeOf();
+  const stage = $("stage");
+  if (next.x !== edgeX) {
+    edgeX = next.x;
+    if (next.x) stage.dataset.edgeX = next.x;
+    else delete stage.dataset.edgeX;
+  }
+  if (next.y !== edgeY) {
+    edgeY = next.y;
+    if (next.y) stage.dataset.edgeY = next.y;
+    else delete stage.dataset.edgeY;
+  }
+  // Only written when it changes, so an unchanged edge is not a style recalculation every 100ms.
+  if (next.sx !== edgeShiftX) {
+    edgeShiftX = next.sx;
+    stage.style.setProperty("--edge-x-shift", `${next.sx}px`);
+  }
+  if (next.sy !== edgeShiftY) {
+    edgeShiftY = next.sy;
+    stage.style.setProperty("--edge-y-shift", `${next.sy}px`);
+  }
+}
 function sampleMotion() {
+  // The same 100ms sample drives the edge layout: screenX/screenY are the only host-free truth for
+  // where this window sits on its display, and the check is pure arithmetic (no layout read).
+  syncEdge();
   const x = Number(window.screenX) || 0;
   const y = Number(window.screenY) || 0;
   if (motion.x === null) {
@@ -797,41 +882,47 @@ function sampleMotion() {
   const dy = y - motion.y;
   motion.x = x;
   motion.y = y;
-  if (dx || dy) {
-    if (dx) motion.dir = dx > 0 ? "right" : "left";
-    motion.until = Date.now() + MOVE_SETTLE_MS;
-  }
+  if (!dx && !dy) return;
+  const now = Date.now();
+  // The quiet gap closes the previous segment, so a later same-direction move is a new segment and
+  // gets its own three passes instead of silently continuing the frames of the finished one.
+  if (now > motion.until) motion.armed = "";
+  if (dx) motion.dir = dx > 0 ? "right" : "left";
+  motion.until = now + MOVE_SETTLE_MS;
+  // Continuous travel in one direction triggers exactly one clip; only a reversal (or a new
+  // segment) starts another set of three passes, and that one always begins at its own frame 0.
+  if (motion.armed === motion.dir) return;
+  motion.armed = motion.dir;
+  clipStart("run", motion.dir);
 }
+// The first sample also runs at load, so a panel that is already docked never shows one normal frame.
+syncEdge();
 const motionTimer = setInterval(sampleMotion, MOVE_SAMPLE_MS);
-function walkStop() {
-  $("stage").classList.remove("walk", "walk-left");
-  frame = 0;
-}
 const anim = setInterval(() => {
   if (document.hidden) return;
   const still = reduce.matches;
-  const walking = !still && Date.now() <= motion.until;
-  const stage = $("stage");
-  if (walking) {
-    // Running outranks the hover hop; the task state itself is left untouched.
-    jumpEnd();
-    stage.classList.add("walk");
-    stage.classList.toggle("walk-left", motion.dir === "left");
-  } else if (stage.classList.contains("walk")) walkStop();
-  let jumpingNow = !walking && jumping && !still;
-  if (jumpingNow) {
-    jumpTicks += 1;
-    // Idle keeps looping while the pointer stays; a task gets one brief hop and drops back to its
-    // own pose as soon as the fifth jump frame has been shown (never a sixth, stale frame).
-    if (jumpTicks > JUMP.frames && !(hovering && activeState === "idle")) {
-      jumpEnd();
-      jumpingNow = false;
-    }
-  }
+  // Reduced motion cancels the running gesture at once; nothing is replayed when it is restored.
+  if (still) clipStop();
   const [baseRow, baseFrames] = rows[activeState];
-  const row = walking ? RUN[motion.dir] : jumpingNow ? JUMP.row : baseRow;
-  const count = walking ? RUN.frames : jumpingNow ? JUMP.frames : baseFrames;
-  const col = still ? 0 : frame++ % count;
+  let row = baseRow,
+    count = baseFrames,
+    col;
+  if (gesture) {
+    if (gesture.kind === "run") {
+      row = RUN[gesture.dir];
+      count = RUN.frames;
+    } else {
+      row = JUMP.row;
+      count = JUMP.frames;
+    }
+    // The gesture has its own cursor: the clip starts at frame 0 on every trigger and walks
+    // 0..count-1 once per pass, so a pass can never begin mid-clip.
+    col = gesture.tick % count;
+    gesture.tick += 1;
+    // Exactly PASSES passes: the tick after the last frame drops the gesture, so the next tick draws
+    // the current task/idle pose again and a same-direction continuation cannot reset or restart it.
+    if (gesture.tick >= gesture.total) clipStop();
+  } else col = still ? 0 : frame++ % count;
   const atlas = $("atlas");
   if (atlas.hidden) return;
   atlas.style.backgroundPosition =
@@ -868,7 +959,7 @@ window.addEventListener(
     clearTimeout(hintTimer);
     clearInterval(anim);
     clearInterval(motionTimer);
-    walkStop();
+    clipStop();
     dragCancel();
     window.PetGallery?.stop();
   },
