@@ -11,6 +11,7 @@
   "engines": {"piDesktop": ">=0.25.0-beta.1"},
   "main": "main.js",
   "ui": {"shape":"widget","panel":"renderer/index.html","width":285,"height":380,"alwaysOnTop":true,"resizable":true,"title":{"en":"Pi Pets","zh-CN":"Pi 宠物伙伴"}},
+  "changelog": {"en":"Dragging moves the window without resizing it, and the size stays put under fractional display scaling. Release, hover exit and stop now cut the animation immediately.","zh-CN":"拖动改为移动窗口，不再改变窗口尺寸；分数缩放下多次拖动不再越拖越大。松手、移出悬停和停止时动画立即截断。"},
   "contributes": {"commands":[{"id":"pi-pets.open","title":"Pi Pets · 宠物伙伴","keywords":["pet","宠物"]}]},
   "permissions": ["ui.panel","net.fetch","session.observe","session.read.all"],
   "net": {"domains":["petdex.dev","assets.petdex.dev","codex-pet.org","assets.codex-pet.org"]},
