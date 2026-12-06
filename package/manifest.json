@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.hawchou1995.pi-pets",
   "name": "Pi Pets",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.",
   "author": "hawchou1995",
   "homepage": "https://github.com/hawchou1995/pi-pets",

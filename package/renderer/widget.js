@@ -127,12 +127,38 @@ function locale(value) {
   if (lastPets) paintGrid(lastPets);
 }
 
-/* One pointer gesture on the pet covers both entries: a sub-6px click opens the book, while travel
-   of 6 CSS px or more moves the real window with window.moveTo. The threshold locks until release,
-   so dragging out and back is never a click, and right-click never drives the move. */
+/* A click opens the book; exceeding the drag threshold moves the window, never the layout. */
 const DRAG_PX = 6;
 let drag = null;
+let stockSize = null;
+let stockRequested = null;
+/* Moss animates outside the figure box, so the hit shape and the drag clamp share one padded box. */
+function figureBox() {
+  const { x, y, width, height } = $("figure").getBoundingClientRect();
+  return $("atlas").hidden
+    ? { x: x - 6, y: y - 22, width: width + 12, height: height + 25 }
+    : { x, y, width, height };
+}
+/* The clamp follows what stays on screen: the pet plus its rail and bar. Transient
+   bubbles and menus resize too often to make a stable edge, so they are left out. */
+function clampBox() {
+  const parts = [figureBox()];
+  for (const node of [$("rail"), $("bar")]) {
+    if (node.hidden) continue;
+    const { x, y, width, height } = node.getBoundingClientRect();
+    if (width && height) parts.push({ x, y, width, height });
+  }
+  const left = Math.min(...parts.map(p => p.x));
+  const top = Math.min(...parts.map(p => p.y));
+  const right = Math.max(...parts.map(p => p.x + p.width));
+  const bottom = Math.max(...parts.map(p => p.y + p.height));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
 function dragCancel() {
+  if (drag?.moved) {
+    window.petWindow?.endDrag();
+    clipInterrupt("run");
+  }
   drag = null;
 }
 function dragHit(event) {
@@ -145,61 +171,87 @@ function dragHit(event) {
   );
 }
 function dragApply(event) {
-  const x = Math.round(drag.wx + (event.screenX - drag.sx));
-  const y = Math.round(drag.wy + (event.screenY - drag.sy));
-  try {
-    window.moveTo(x, y);
-  } catch {
-    /* Without window.moveTo the gesture stays inert; no movement is claimed. */
+  if (window.petWindow) {
+    window.petWindow.move(drag.cx, drag.cy, drag.bounds);
+  } else {
+    window.moveTo(Math.round(drag.wx + event.screenX - drag.sx), Math.round(drag.wy + event.screenY - drag.sy));
+    // On Windows, a move can feed fractional-DPI rounding back into the next window size.
+    if (drag.stockSize) {
+      stockRequested = drag.stockSize;
+      window.resizeTo(...drag.stockSize);
+    }
   }
 }
-$("figure").addEventListener("pointerdown", (event) => {
-  // Only the left button of a single primary pointer starts a click-or-drag gesture, and a live
-  // gesture is never replaced by a second pointer going down.
+function stockDragSize() {
+  if (window.petWindow || !navigator.platform.startsWith("Win") || window.devicePixelRatio % 1 === 0) return null;
+  // resizeTo takes an outer size, and outerWidth matches the real window bounds exactly.
+  // innerWidth adds its own fractional-scaling rounding on top, which drifts by two DIP
+  // per drag and would be mistaken for a user resize.
+  const size = window.outerWidth > 0 && window.outerHeight > 0
+    ? [window.outerWidth, window.outerHeight]
+    : [window.innerWidth, window.innerHeight];
+  // Our own resizeTo lands one to two DIP off under fractional scaling. A size still
+  // matching what we last asked for is that echo, not the user resizing the window, so
+  // adopting it as the next baseline would ratchet the window wider on every drag.
+  const echo = stockRequested && size.every((dimension, i) => Math.abs(dimension - stockRequested[i]) <= 2);
+  if (!stockSize || (!echo && size.some((dimension, i) => Math.abs(dimension - stockSize[i]) > 2))) stockSize = size;
+  return stockSize;
+}
+function dragStart(event) {
   if (drag || !event.isPrimary || event.button !== 0) return;
+  const box = clampBox();
   drag = {
     id: event.pointerId,
     sx: event.screenX,
     sy: event.screenY,
+    cx: event.clientX,
+    cy: event.clientY,
     wx: Number(window.screenX) || 0,
     wy: Number(window.screenY) || 0,
+    stockSize: stockDragSize(),
     moved: false,
+    bounds: [box.x, box.y, box.width, box.height],
+    figure: event.currentTarget.id === "figure",
   };
   try {
-    $("figure").setPointerCapture(event.pointerId);
+    event.currentTarget.setPointerCapture(event.pointerId);
   } catch {
     dragCancel();
   }
-});
-$("figure").addEventListener("pointermove", (event) => {
+}
+function dragMove(event) {
   if (!drag || event.pointerId !== drag.id) return;
   if (!drag.moved) {
     if (Math.hypot(event.screenX - drag.sx, event.screenY - drag.sy) < DRAG_PX) return;
     drag.moved = true;
+    motion.x = Number(window.screenX) || 0;
+    motion.y = Number(window.screenY) || 0;
+    motion.until = 0;
+    motion.armed = "";
   }
   dragApply(event);
-});
-$("figure").addEventListener("pointerup", (event) => {
+}
+function dragEnd(event) {
+  dragMove(event);
   if (!drag || event.pointerId !== drag.id) return;
-  // The last delivered position counts: a release that has already travelled past the 6px
-  // threshold is a drag even if no pointermove reported it, so it moves the window once (same
-  // threshold and the same dragApply as pointermove) instead of opening the book.
-  if (!drag.moved && Math.hypot(event.screenX - drag.sx, event.screenY - drag.sy) >= DRAG_PX) {
-    drag.moved = true;
-    dragApply(event);
-  }
-  const open = !drag.moved && dragHit(event) && $("book").hidden;
+  const open = drag.figure && !drag.moved && dragHit(event) && $("book").hidden;
+  // Capture can keep the pointer over the figure without a fresh pointerenter on release.
+  const hover = drag.moved && event.pointerType === "mouse" && dragHit(event);
   dragCancel();
   if (open) book(true);
-});
-// A cancel/lost capture only ends the gesture of the pointer that owns it; another pointer's
-// cancel must not drop the live drag.
-$("figure").addEventListener("pointercancel", (event) => {
-  if (drag && event.pointerId === drag.id) dragCancel();
-});
-$("figure").addEventListener("lostpointercapture", (event) => {
-  if (drag && event.pointerId === drag.id) dragCancel();
-});
+  else if (hover) hoverStart();
+}
+for (const handle of [$("figure"), $("rail")]) {
+  handle.addEventListener("pointerdown", dragStart);
+  handle.addEventListener("pointermove", dragMove);
+  for (const type of ["pointercancel", "lostpointercapture"]) {
+    handle.addEventListener(type, (event) => {
+      if (drag?.id === event.pointerId) dragCancel();
+    });
+  }
+}
+// Also catch releases over the transparent stage when the handle did not retain capture.
+window.addEventListener("pointerup", dragEnd);
 $("figure").addEventListener("click", (event) => {
   // detail 0 is Enter/Space or an assistive-technology activation; pointer clicks are already
   // resolved by the gesture above, so a mouse click never opens the book twice.
@@ -215,6 +267,7 @@ function book(open) {
     menuClose(false);
     dragCancel();
   }
+  if ($("book").hidden === open) window.petWindow?.settings(open);
   $("book").hidden = !open;
   $("figure").setAttribute("aria-expanded", String(open));
   $("stage").inert = open;
@@ -235,12 +288,15 @@ function menuPlace() {
   const gap = 6;
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
-  const maxX = Math.max(gap, window.innerWidth - width - gap);
-  const maxY = Math.max(gap, window.innerHeight - height - gap);
-  const x = rect ? rect.left : (window.innerWidth - width) / 2;
-  const y = rect ? rect.bottom + 4 : (window.innerHeight - height) / 2;
-  menu.style.left = `${Math.round(Math.min(Math.max(x, gap), maxX))}px`;
-  menu.style.top = `${Math.round(Math.min(Math.max(y, gap), maxY))}px`;
+  const { availLeft, availTop, availWidth, availHeight } = window.screen;
+  const left = Math.max(0, availLeft - window.screenX);
+  const top = Math.max(0, availTop - window.screenY);
+  const right = Math.min(window.innerWidth, availLeft + availWidth - window.screenX);
+  const bottom = Math.min(window.innerHeight, availTop + availHeight - window.screenY);
+  const x = rect ? rect.left : (left + right - width) / 2;
+  const y = rect ? rect.bottom + 4 : (top + bottom - height) / 2;
+  menu.style.left = `${Math.round(Math.max(left + gap, Math.min(x, right - width - gap)))}px`;
+  menu.style.top = `${Math.round(Math.max(top + gap, Math.min(y, bottom - height - gap)))}px`;
 }
 function menuOpen(anchor) {
   dragCancel();
@@ -339,16 +395,21 @@ $("menuHide").onclick = () => void hidePanel();
 $("miniSettings").onclick = () => book(true);
 $("hide").onclick = () => void hidePanel();
 $("close").onclick = () => book(false);
-/* Pointer gestures: a real hover entrance and each travel direction play one fixed clip exactly
-   three times on the same 145ms ticker (jump row 4 x 5 frames, run row 1 right / row 2 left x 8).
-   The gesture owns its own cursor, so the base task/idle counter is never shared, a trigger always
-   rewinds to frame 0, and a finished clip hands the pose straight back to the live task state. */
+/* Hover entrance and each drag direction play up to three passes on the 145ms ticker
+   (jump row 4 x 5 frames, run row 1 right / row 2 left x 8), unless the gesture ends first.
+   Each clip starts at frame 0 and hands the pose back to the live task state on completion. */
 const PASSES = 3;
 let gesture = null;
 function clipStop() {
   if (!gesture) return;
   gesture = null;
   $("stage").classList.remove("jump", "walk", "walk-left");
+}
+function clipInterrupt(kind) {
+  if (gesture?.kind !== kind) return;
+  clipStop();
+  const [row, count] = rows[activeState];
+  paintAtlasFrame(row, reduce.matches ? 0 : frame % count);
 }
 function clipStart(kind, dir) {
   // Reduced motion never starts a gesture; a running one is cancelled instead of replayed later.
@@ -363,16 +424,16 @@ function clipStart(kind, dir) {
   gesture = { kind, dir: direction, tick: 0, total: frames * PASSES };
   stage.classList.add(kind === "run" ? "walk" : "jump");
   if (direction === "left") stage.classList.add("walk-left");
+  if (kind === "jump") paintAtlasFrame(JUMP.row, 0);
 }
 function hoverStart() {
-  // Drag outranks hover: a live run clip (or a motion segment that is still settling) keeps its own
-  // three passes, so only a genuine new entrance with nothing travelling restarts the hop.
-  if (drag || (gesture && gesture.kind === "run")) return;
-  if (Date.now() <= motion.until) return;
+  // Hover never interrupts a held drag.
+  if (drag) return;
   clipStart("jump");
 }
-// One real entrance is one trigger: dwell time is irrelevant, and leaving does not truncate a clip.
+// One trigger per entrance; leaving interrupts only the hover clip, not a held drag.
 $("petDock").addEventListener("pointerenter", () => hoverStart());
+$("petDock").addEventListener("pointerleave", () => clipInterrupt("jump"));
 reduce.addEventListener?.("change", () => { if (reduce.matches) clipStop(); });
 /* No renderer-side focus/blur inference: dragging or refocusing the window must never open the
    book. It opens only from the explicit entries below (pet activation, right-click Settings, the
@@ -788,96 +849,17 @@ async function render(s) {
     frame = 0;
   }
 }
-/* Window movement: the rail drags natively and the pet drag calls window.moveTo, so this samples
-   screenX/screenY for both. Any 1px+ displacement plays the run clip of the travel direction;
-   vertical-only travel keeps the last horizontal direction. One direction is triggered once per
-   motion segment (a 360ms quiet gap opens the next one), a reversal starts a fresh three passes,
-   and stopping never truncates a clip that is already running. */
+/* Sample actual window movement during a drag for animation only. Vertical-only travel keeps
+   the last horizontal direction. A 360ms quiet gap or reversal starts a fresh three passes.
+   Once released, a late native position update must not replace a new hover clip. */
 const RUN = { right: 1, left: 2, frames: 8 };
 const MOVE_SAMPLE_MS = 100;
 const MOVE_SETTLE_MS = 360;
-const motion = { x: null, y: null, dir: "right", armed: "", until: 0 };
-/* ---- Edge docking: the pet is flush with the display edge the window has reached ------------- */
-/* The window itself is what travels, so screenX/screenY (sampled by sampleMotion below) are compared
-   with the current display's work area. screen.availLeft/availTop are CSS px and can legitimately be
-   negative (a monitor left of / above the primary one) or 0, so every field is checked with
-   Number.isFinite instead of a truthiness fallback, and an unusable work area (missing, zero or
-   negative size) leaves the normal layout alone instead of snapping on a guess. Each edge is
-   one-sided against the work-area end with a 1 CSS px tolerance, and the window must still overlap
-   that work area, so a stale screen record or a move to another monitor never snaps the pet onto an
-   edge the window is nowhere near. A host that lets the window travel a little past the edge is
-   compensated by a shift that stays 0 at the edge, so the #figure box keeps sitting on the usable
-   canvas instead of being pushed off-screen. Nothing here moves or clamps the window itself. */
-const EDGE_PX = 1;
-let edgeX = "",
-  edgeY = "",
-  edgeShiftX = 0,
-  edgeShiftY = 0;
-const edgeShift = (value, limit) => Math.min(Math.max(value, 0), limit);
-const NO_EDGE = { x: "", y: "", sx: 0, sy: 0 };
-function edgeOf() {
-  const scr = window.screen;
-  const availLeft = Number(scr?.availLeft);
-  const availTop = Number(scr?.availTop);
-  const availWidth = Number(scr?.availWidth);
-  const availHeight = Number(scr?.availHeight);
-  const width = Number(window.innerWidth);
-  const height = Number(window.innerHeight);
-  if (![availLeft, availTop, availWidth, availHeight, width, height].every(Number.isFinite)) {
-    return NO_EDGE;
-  }
-  if (!(availWidth > 0) || !(availHeight > 0) || !(width > 0) || !(height > 0)) return NO_EDGE;
-  const left = Number(window.screenX) || 0;
-  const top = Number(window.screenY) || 0;
-  const right = left + width;
-  const bottom = top + height;
-  const workRight = availLeft + availWidth;
-  // Reached the end AND still overlapping the work area on that axis: both halves are needed, so a
-  // position on another display is never read as this display's edge.
-  const atLeft = left <= availLeft + EDGE_PX && right > availLeft;
-  const atRight = !atLeft && right >= workRight - EDGE_PX && left < workRight;
-  const atTop = top <= availTop + EDGE_PX && bottom > availTop;
-  return {
-    x: atLeft ? "left" : atRight ? "right" : "",
-    y: atTop ? "top" : "",
-    sx: atLeft ? edgeShift(availLeft - left, width) : atRight ? edgeShift(right - workRight, width) : 0,
-    sy: atTop ? edgeShift(availTop - top, height) : 0,
-  };
-}
-function syncEdge() {
-  const next = edgeOf();
-  const stage = $("stage");
-  if (next.x !== edgeX) {
-    edgeX = next.x;
-    if (next.x) stage.dataset.edgeX = next.x;
-    else delete stage.dataset.edgeX;
-  }
-  if (next.y !== edgeY) {
-    edgeY = next.y;
-    if (next.y) stage.dataset.edgeY = next.y;
-    else delete stage.dataset.edgeY;
-  }
-  // Only written when it changes, so an unchanged edge is not a style recalculation every 100ms.
-  if (next.sx !== edgeShiftX) {
-    edgeShiftX = next.sx;
-    stage.style.setProperty("--edge-x-shift", `${next.sx}px`);
-  }
-  if (next.sy !== edgeShiftY) {
-    edgeShiftY = next.sy;
-    stage.style.setProperty("--edge-y-shift", `${next.sy}px`);
-  }
-}
+const motion = { x: 0, y: 0, dir: "right", armed: "", until: 0 };
 function sampleMotion() {
-  // The same 100ms sample drives the edge layout: screenX/screenY are the only host-free truth for
-  // where this window sits on its display, and the check is pure arithmetic (no layout read).
-  syncEdge();
+  if (!drag?.moved) return;
   const x = Number(window.screenX) || 0;
   const y = Number(window.screenY) || 0;
-  if (motion.x === null) {
-    motion.x = x;
-    motion.y = y;
-    return;
-  }
   const dx = x - motion.x;
   const dy = y - motion.y;
   motion.x = x;
@@ -895,14 +877,17 @@ function sampleMotion() {
   motion.armed = motion.dir;
   clipStart("run", motion.dir);
 }
-// The first sample also runs at load, so a panel that is already docked never shows one normal frame.
-syncEdge();
 const motionTimer = setInterval(sampleMotion, MOVE_SAMPLE_MS);
+function paintAtlasFrame(row, col) {
+  const atlas = $("atlas");
+  if (!atlas.hidden) atlas.style.backgroundPosition =
+    `${(col * 100) / 7}% ${(row * 100) / (atlasRows - 1)}%`;
+}
 const anim = setInterval(() => {
   if (document.hidden) return;
   const still = reduce.matches;
-  // Reduced motion cancels the running gesture at once; nothing is replayed when it is restored.
-  if (still) clipStop();
+  // Keep the gesture interruptible while its final frame is still visible.
+  if (still || (gesture && gesture.tick >= gesture.total)) clipStop();
   const [baseRow, baseFrames] = rows[activeState];
   let row = baseRow,
     count = baseFrames,
@@ -919,14 +904,8 @@ const anim = setInterval(() => {
     // 0..count-1 once per pass, so a pass can never begin mid-clip.
     col = gesture.tick % count;
     gesture.tick += 1;
-    // Exactly PASSES passes: the tick after the last frame drops the gesture, so the next tick draws
-    // the current task/idle pose again and a same-direction continuation cannot reset or restart it.
-    if (gesture.tick >= gesture.total) clipStop();
   } else col = still ? 0 : frame++ % count;
-  const atlas = $("atlas");
-  if (atlas.hidden) return;
-  atlas.style.backgroundPosition =
-    `${(col * 100) / 7}% ${(row * 100) / (atlasRows - 1)}%`;
+  paintAtlasFrame(row, col);
 }, 145);
 async function poll() {
   try {
@@ -965,4 +944,41 @@ window.addEventListener(
   },
   { once: true },
 );
+window.petWindow?.settings(!$("book").hidden);
 void poll();
+
+if (window.petWindow) {
+  const regions = ["figure", "rail", "bar", "bubble", "hint", "menu", "book"].map($);
+  let frame = 0;
+  let previous = "";
+  function updateHitShape() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      const visible = regions.flatMap(node => {
+        if (node.hidden || (!$("book").hidden && node.id !== "book")) return [];
+        // Moss animates outside the figure box, so both the shape and the drag clamp use figureBox().
+        const { x, y, width, height } =
+          node.id === "figure" ? figureBox() : node.getBoundingClientRect();
+        return [[x, y, width, height]];
+      });
+      const current = JSON.stringify(visible);
+      if (current === previous) return;
+      previous = current;
+      window.petWindow.shape(visible);
+    });
+  }
+  const resize = new ResizeObserver(updateHitShape);
+  const mutation = new MutationObserver(updateHitShape);
+  for (const node of [...regions, $("stage"), $("atlas")]) {
+    resize.observe(node);
+    mutation.observe(node, { attributes: true, attributeFilter: ["hidden", "style", "inert"] });
+  }
+  window.addEventListener("resize", updateHitShape);
+  window.addEventListener("pagehide", () => {
+    resize.disconnect();
+    mutation.disconnect();
+    cancelAnimationFrame(frame);
+  }, { once: true });
+  updateHitShape();
+}
