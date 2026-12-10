@@ -352,7 +352,7 @@ button {
 #menu {
   position: fixed;
   z-index: 20;
-  min-width: 132px;
+  width: min(132px, calc(100vw - 12px));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -568,4 +568,53 @@ button:disabled {
   #sizePreview .petMedia {
     transition: none;
   }
+}
+/* ---- Native window fit (widget-fit.js) ----------------------------------------------------
+   The native window is cropped to the pet itself and only grows while a bubble, a hint, the
+   action menu or the pet book is on screen. The stage keeps its panel layout in every case and
+   is panned inside that window, so the pet never scales with the window and never jumps when
+   the crop changes. Every value below has a fallback, so the classic fluid layout is untouched
+   when the fit script does not run. */
+html.pet-fit body {
+  padding-top: 0;
+}
+html.pet-fit #stage {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--pet-fit-stage-w, 285px);
+  height: var(--pet-fit-stage-h, 380px);
+  /* The pan is the independent translate property on its own variables, so it never has to carry
+     (or overwrite) a transform of the stage: whatever else transforms the stage stays intact. */
+  translate: var(--pet-fit-dx, 0px) var(--pet-fit-dy, 0px);
+}
+/* The crop box can be narrower than the panel, so the dock is sized by --pet-size alone: the pet
+   keeps the size the user picked instead of being clipped by the viewport. */
+html.pet-fit #petDock {
+  width: var(--pet-size, 144px);
+}
+/* The rail and the white strip are the controls that have to stay reachable, so widget-fit.js
+   places them inside the pet's own painted box (--pet-fit-rail-right / --pet-fit-bar-bottom, in
+   dock pixels). A window that hugs the pet then keeps both when it is docked on a work-area wall,
+   and only the pet has to reach that edge. */
+html.pet-fit #petDock #rail {
+  left: auto;
+  right: var(--pet-fit-rail-right, 2px);
+  top: 26%;
+  height: 44%;
+}
+/* The strip sits on the pet's own bottom edge and opens upward from there, so the expanded 26px
+   row with its two buttons grows into the pet instead of out of the window under it. */
+html.pet-fit #bar {
+  bottom: var(--pet-fit-bar-bottom, 2px);
+}
+html.pet-fit #petDock:hover #bar,
+html.pet-fit #petDock:has(:focus-visible) #bar {
+  bottom: var(--pet-fit-bar-bottom, 2px);
+}
+/* Bubble-under mode: the pet already sits against the top work-area edge, so the pet keeps the
+   top of the panel stage and the bubble opens below it. Only the stage's own layout changes;
+   widget-fit.js keeps the pet on the same screen coordinates. */
+html.pet-fit #stage.pet-below {
+  flex-direction: column-reverse;
 }

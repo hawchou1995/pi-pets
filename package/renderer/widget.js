@@ -127,6 +127,24 @@ function locale(value) {
   if (lastPets) paintGrid(lastPets);
 }
 
+/* PetFit owns the native window's position and size once it is loaded, and it starts from the
+   painted envelope ModelHit.bounds() reports. Every change that can move that envelope asks it to
+   run again, so nothing here has to guess where the window should be. */
+function scheduleFit() {
+  try {
+    window.PetFit?.schedule?.();
+  } catch {
+    /* A refusing or throwing fitter never breaks the widget itself. */
+  }
+}
+
+/* PetFit exists on every page, but only an enabled fitter may own the window geometry: in a normal
+   tab, or when this window cannot be moved at all, it is present with .enabled === false and the
+   legacy drag and settings paths stay the only owner. */
+function petFitOwns() {
+  return window.PetFit?.enabled === true;
+}
+
 /* A click opens the book; exceeding the drag threshold moves the window, never the layout. */
 const DRAG_PX = 6;
 let drag = null;
@@ -156,8 +174,19 @@ function clampBox() {
 }
 function dragCancel() {
   if (drag?.moved) {
-    window.petWindow?.endDrag();
+    // One owner per gesture: a drag PetFit began is ended through PetFit, so the host bridge is only
+    // told about a move the legacy branch really made.
+    if (!drag.petFit) window.petWindow?.endDrag();
     clipInterrupt("run");
+  }
+  // PetFit is told once per press it began, whether or not the 6px threshold was crossed. Release,
+  // pointercancel, lostpointercapture, window blur and pagehide all funnel through here.
+  if (drag?.petFit && typeof window.PetFit?.endDrag === "function") {
+    try {
+      window.PetFit.endDrag();
+    } catch {
+      /* The window keeps whatever position the last dragTo() reached. */
+    }
   }
   drag = null;
 }
@@ -170,7 +199,20 @@ function dragHit(event) {
     event.clientY <= rect.bottom
   );
 }
+/* The current frame's real painted pixels decide whether the pet itself answers a pointer. A
+   transparent pixel or any unanswered mask answers no pet gesture; the bar, the rail and the book
+   keep their own controls. This is a renderer filter only, never a native window shape or an
+   OS-level passthrough, and it fails closed: no mask means no pet gesture. */
+function opaqueHit(event) {
+  return window.ModelHit?.hit(event.clientX, event.clientY) === true;
+}
 function dragApply(event) {
+  if (drag.petFit && petFitOwns() && typeof window.PetFit?.dragTo === "function") {
+    // PetFit owns position and size for a capture it began: a legacy move or a stock resize beside
+    // it would be a second write to the same window in the same frame, and the drag would drift.
+    window.PetFit.dragTo(drag.wx + event.screenX - drag.sx, drag.wy + event.screenY - drag.sy);
+    return;
+  }
   if (window.petWindow) {
     window.petWindow.move(drag.cx, drag.cy, drag.bounds);
   } else {
@@ -199,6 +241,12 @@ function stockDragSize() {
 }
 function dragStart(event) {
   if (drag || !event.isPrimary || event.button !== 0) return;
+  // A press on a transparent pixel of the pet never becomes a gesture, so a drag cannot start from
+  // nothing. The rail is a real control and keeps its own press whatever the pet is painting.
+  if (event.currentTarget.id === "figure" && !opaqueHit(event)) {
+    event.preventDefault(); // A click in empty space must not focus the pet button either.
+    return;
+  }
   const box = clampBox();
   drag = {
     id: event.pointerId,
@@ -208,16 +256,32 @@ function dragStart(event) {
     cy: event.clientY,
     wx: Number(window.screenX) || 0,
     wy: Number(window.screenY) || 0,
-    stockSize: stockDragSize(),
+    stockSize: null,
     moved: false,
     bounds: [box.x, box.y, box.width, box.height],
     figure: event.currentTarget.id === "figure",
+    petFit: false,
   };
   try {
     event.currentTarget.setPointerCapture(event.pointerId);
   } catch {
     dragCancel();
+    return;
   }
+  // The capture is confirmed, so an enabled PetFit may own the window from this press on. Only a
+  // press it accepted takes the move over; a refused or disabled one stays with the legacy paths
+  // below, unchanged.
+  if (petFitOwns() && typeof window.PetFit?.beginDrag === "function") {
+    try {
+      window.PetFit.beginDrag();
+      drag.petFit = true;
+    } catch {
+      drag.petFit = false;
+    }
+  }
+  // The fractional-DPI stock resize only belongs to the frameless fallback: while PetFit or the host
+  // bridge owns the window, its size is left alone.
+  drag.stockSize = drag.petFit ? null : stockDragSize();
 }
 function dragMove(event) {
   if (!drag || event.pointerId !== drag.id) return;
@@ -234,7 +298,7 @@ function dragMove(event) {
 function dragEnd(event) {
   dragMove(event);
   if (!drag || event.pointerId !== drag.id) return;
-  const open = drag.figure && !drag.moved && dragHit(event) && $("book").hidden;
+  const open = drag.figure && !drag.moved && opaqueHit(event) && $("book").hidden;
   // Capture can keep the pointer over the figure without a fresh pointerenter on release.
   const hover = drag.moved && event.pointerType === "mouse" && dragHit(event);
   dragCancel();
@@ -267,7 +331,12 @@ function book(open) {
     menuClose(false);
     dragCancel();
   }
-  if ($("book").hidden === open) window.petWindow?.settings(open);
+  // The host's settings call also moves and resizes this very window, so it is only used while no
+  // other owner has the geometry; with PetFit the book is one more envelope change to re-measure.
+  if ($("book").hidden === open) {
+    if (petFitOwns()) scheduleFit();
+    else window.petWindow?.settings(open);
+  }
   $("book").hidden = !open;
   $("figure").setAttribute("aria-expanded", String(open));
   $("stage").inert = open;
@@ -284,7 +353,7 @@ function book(open) {
 let menuAnchor = null;
 function menuPlace() {
   const menu = $("menu");
-  const rect = menuAnchor?.getBoundingClientRect?.();
+  const rect = menuAnchor;
   const gap = 6;
   const width = menu.offsetWidth;
   const height = menu.offsetHeight;
@@ -295,12 +364,15 @@ function menuPlace() {
   const bottom = Math.min(window.innerHeight, availTop + availHeight - window.screenY);
   const x = rect ? rect.left : (left + right - width) / 2;
   const y = rect ? rect.bottom + 4 : (top + bottom - height) / 2;
-  menu.style.left = `${Math.round(Math.max(left + gap, Math.min(x, right - width - gap)))}px`;
-  menu.style.top = `${Math.round(Math.max(top + gap, Math.min(y, bottom - height - gap)))}px`;
+  const px = Math.round(Math.max(left + gap, Math.min(x, right - width - gap))) + "px";
+  const py = Math.round(Math.max(top + gap, Math.min(y, bottom - height - gap))) + "px";
+  if (menu.style.left !== px) menu.style.left = px;
+  if (menu.style.top !== py) menu.style.top = py;
 }
+window.addEventListener("resize", () => { if (!$("menu").hidden) menuPlace(); });
 function menuOpen(anchor) {
   dragCancel();
-  menuAnchor = anchor || $("petDock");
+  menuAnchor = anchor;
   $("menu").hidden = false;
   menuPlace();
   syncRail();
@@ -324,12 +396,23 @@ function showHint(value) {
   out.hidden = !value;
   if (value) hintTimer = setTimeout(() => { out.hidden = true; }, HINT_MS);
 }
+/* The host offers no "is the pet window open" query, so the plugin infers presence from this
+   window's own poll. Saying goodbye lets the next open request create a window immediately instead
+   of waiting out that liveness window; a missing bridge is not an error here. */
+function detach() {
+  try {
+    void call("pet.detach").catch(() => {});
+  } catch {
+    /* No bridge: the missing poll alone tells the plugin this window is gone. */
+  }
+}
 let hiding = false;
 async function hidePanel() {
   // ui.closePanel is the confirmed host channel; a second click while it is in flight is ignored.
   if (hiding) return;
   hiding = true;
   menuClose(false);
+  detach();
   try {
     await call("ui.closePanel");
   } catch {
@@ -346,12 +429,19 @@ function anchorOf(event) {
   const active = document.activeElement;
   return active && $("petDock").contains(active) ? active : $("petDock");
 }
+function dockControl(target) {
+  // The white strip and the rail are independent controls; only the pet itself is masked.
+  return Boolean(target?.closest?.("#bar, #rail"));
+}
 $("petDock").addEventListener("contextmenu", (event) => {
   // The host listens on window in the bubble phase and ignores defaultPrevented, so the pet's own
   // right-click must stop propagation as well as cancel the default.
   event.preventDefault();
   event.stopPropagation();
-  menuOpen(anchorOf(event));
+  // Keeping the event here stops a transparent pixel from handing the click to the host window menu,
+  // and opening nothing keeps the pet's own Settings menu closed as well.
+  if (!dockControl(event.target) && !opaqueHit(event)) return;
+  menuOpen({left: event.clientX, bottom: event.clientY});
 });
 /* Settings and the menu stay client-side: no host system menu, and no pet menu from the book. */
 for (const id of ["menu", "book"]) {
@@ -364,7 +454,7 @@ for (const id of ["menu", "book"]) {
 $("petDock").addEventListener("keydown", (event) => {
   if (!((event.key === "F10" && event.shiftKey) || event.key === "ContextMenu")) return;
   event.preventDefault();
-  menuOpen(anchorOf(event));
+  menuOpen(anchorOf(event).getBoundingClientRect());
 });
 $("menu").addEventListener("keydown", (event) => {
   const items = menuItems();
@@ -390,9 +480,17 @@ window.addEventListener(
   },
   true,
 );
-$("menuSettings").onclick = () => book(true);
+async function openPetSettings() {
+  menuClose(false);
+  try {
+    await call("ui.revealView", { viewId: "pi-pets-settings" });
+  } catch {
+    showHint(words.settings === "设置" ? "请在主窗口导航栏打开「宠物设置」。" : "Open Pet Settings in the main sidebar.");
+  }
+}
+$("menuSettings").onclick = openPetSettings;
 $("menuHide").onclick = () => void hidePanel();
-$("miniSettings").onclick = () => book(true);
+$("miniSettings").onclick = openPetSettings;
 $("hide").onclick = () => void hidePanel();
 $("close").onclick = () => book(false);
 /* Hover entrance and each drag direction play up to three passes on the 145ms ticker
@@ -503,6 +601,7 @@ const clampSize = (value) => {
   return Math.min(150, Math.max(60, n));
 };
 let sizeCommitted = 100;
+let sizeApplied = 0;
 let sizeWriting = false;
 let sizeQueued = null;
 let sizeTouching = false;
@@ -517,6 +616,12 @@ function applySize(value) {
   slider.setAttribute("aria-valuetext", `${pct}%`);
   const out = $("sizeValue");
   if (out.textContent !== `${pct}%`) out.textContent = `${pct}%`;
+  // The pet's painted box follows this CSS size, so PetFit re-measures once per real change and a
+  // poll that only repeats the committed percentage stays silent.
+  if (sizeApplied !== pct) {
+    sizeApplied = pct;
+    scheduleFit();
+  }
 }
 async function writeSize(value) {
   const pct = clampSize(value);
@@ -797,7 +902,11 @@ async function render(s) {
   $("defaultStatus").hidden = !status;
   $("bubbles").checked = s.bubbles;
   if (s.task.state !== activeState) {
-    activeState = Object.hasOwn(rows, s.task.state) ? s.task.state : "idle";
+    const next = Object.hasOwn(rows, s.task.state) ? s.task.state : "idle";
+    // Settling back into the idle loop is the one transition whose painted box has to be re-measured;
+    // a working pose changes frames far too often to be a geometry event of its own.
+    if (next === "idle" && activeState !== "idle") scheduleFit();
+    activeState = next;
     frame = 0;
     // A task/idle transition never replays a gesture: only a real pointer entrance or a new travel
     // segment starts one, and it always runs its three passes to the end.
@@ -838,15 +947,23 @@ async function render(s) {
       const img = await call("pet.image", { id: p.id });
       const image = new Image();
       image.src = img;
+      // Keep the old image and mask paired until decoding succeeds. A failed switch leaves both intact.
       await image.decode();
       atlasRows = image.naturalHeight / 208;
+      window.ModelHit.setAtlas(image);
       atlas.style.backgroundSize = `800% ${100 * atlasRows}%`;
+      atlas.style.backgroundPosition = "0% 0%";
       atlas.style.backgroundImage = `url("${img}")`;
-    } else atlas.style.backgroundImage = "none";
+    } else {
+      atlas.style.backgroundImage = "none";
+      window.ModelHit.clearAtlas();
+    }
     $("moss").style.display = built ? "" : "none";
     atlas.hidden = built;
     sheetKey = key;
     frame = 0;
+    // A new sheet, or a switch back to the builtin drawing, is a new painted outline.
+    scheduleFit();
   }
 }
 /* Sample actual window movement during a drag for animation only. Vertical-only travel keeps
@@ -880,8 +997,11 @@ function sampleMotion() {
 const motionTimer = setInterval(sampleMotion, MOVE_SAMPLE_MS);
 function paintAtlasFrame(row, col) {
   const atlas = $("atlas");
-  if (!atlas.hidden) atlas.style.backgroundPosition =
-    `${(col * 100) / 7}% ${(row * 100) / (atlasRows - 1)}%`;
+  // The mask frame and the background position are written together, and only while this element is
+  // the one on screen, so a hit test never reads a mask for a frame that is not painted.
+  if (atlas.hidden) return;
+  window.ModelHit?.setFrame(row, col);
+  atlas.style.backgroundPosition = `${(col * 100) / 7}% ${(row * 100) / (atlasRows - 1)}%`;
 }
 const anim = setInterval(() => {
   if (document.hidden) return;
@@ -910,7 +1030,7 @@ const anim = setInterval(() => {
 async function poll() {
   try {
     if (!attached) {
-      const info = await call("pet.attach");
+      const info = await call("pet.attach", { visible: document.visibilityState === "visible" });
       openRequest = info.openRequest;
       attached = true;
       if (info.openBook) book(true);
@@ -923,6 +1043,17 @@ async function poll() {
     if (!stopped) timer = setTimeout(poll, 450);
   }
 }
+/* A minimized or hidden window keeps polling from a throttled timer, so the plugin cannot tell it
+   apart from a running pet by heartbeats alone. Visibility edges are reported instead, so a pet
+   nobody can see stops counting as one and the next request may ask the host to restore it. */
+function reportVisibility() {
+  try {
+    void call("pet.visible", { visible: document.visibilityState === "visible" }).catch(() => {});
+  } catch {
+    /* No bridge: nothing to report. */
+  }
+}
+document.addEventListener("visibilitychange", reportVisibility);
 locale(navigator.language);
 call("app.getAppearance")
   .then((a) => locale(a?.locale))
@@ -932,6 +1063,7 @@ window.addEventListener(
   "pagehide",
   () => {
     stopped = true;
+    detach();
     clearTimeout(timer);
     clearTimeout(bubbleTimer);
     clearTimeout(delegationTimer);
@@ -944,13 +1076,28 @@ window.addEventListener(
   },
   { once: true },
 );
-window.petWindow?.settings(!$("book").hidden);
+/* The host's settings write also moves and resizes this window, so it is only used while PetFit is
+   not the one owning the geometry.
+   PetFit answers that question inside its own DOMContentLoaded init, and widget-fit.js registers
+   that listener before this file runs, so ownership is only honest once DOMContentLoaded has fired:
+   a DOMContentLoaded listener added here is queued behind the fitter's. Reading PetFit before that
+   point would always answer "not enabled" and hand a fitting window to the legacy settings move. */
+function startGeometry() {
+  if (petFitOwns()) scheduleFit();
+  else window.petWindow?.settings(!$("book").hidden);
+}
+// A script that arrives after the document is parsed sees PetFit's synchronous init instead.
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startGeometry, { once: true });
+else startGeometry();
 void poll();
 
 if (window.petWindow) {
   const regions = ["figure", "rail", "bar", "bubble", "hint", "menu", "book"].map($);
   let frame = 0;
   let previous = "";
+  /* One reflow per frame for every geometry event: a native resize, a PetFit pan of the window, a
+     region appearing or the pet changing size all merge into the same animation frame, so the
+     native shape is written once. Menu placement is independent of the animated shape. */
   function updateHitShape() {
     if (frame) return;
     frame = requestAnimationFrame(() => {
@@ -974,7 +1121,9 @@ if (window.petWindow) {
     resize.observe(node);
     mutation.observe(node, { attributes: true, attributeFilter: ["hidden", "style", "inert"] });
   }
+  // The native resize and PetFit's own pan are the same geometry event: one handler, one frame.
   window.addEventListener("resize", updateHitShape);
+  window.addEventListener("pet-fit:pan", updateHitShape);
   window.addEventListener("pagehide", () => {
     resize.disconnect();
     mutation.disconnect();

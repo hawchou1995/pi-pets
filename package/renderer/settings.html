@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data: https://petdex.dev https://assets.petdex.dev https://codex-pet.org https://assets.codex-pet.org; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <title>宠物设置</title>
+    <link rel="stylesheet" href="settings.css">
+    <link rel="stylesheet" href="local-remove.css">
+  </head>
+  <body>
+    <main id="page">
+      <header class="mast">
+        <div class="stamp" aria-hidden="true">π</div>
+        <div><div class="eyebrow" data-studio="brand">PI PETS · 桌面伙伴</div>
+          <h1 id="heading" data-copy="title">宠物设置</h1></div>
+        <div class="petEntry">
+          <button id="openPet" class="primary" type="button">打开桌宠</button>
+          <output id="petEntryStatus" class="notice" role="status"></output>
+        </div>
+      </header>
+      <nav id="sections" aria-label="宠物工作室" data-aria="studio">
+        <button type="button" data-view="library" aria-controls="library" aria-current="page" data-studio="library">我的宠物</button>
+        <button type="button" data-view="community" aria-controls="community" data-studio="community">社区</button>
+      </nav>
+      <div id="library">
+      <form id="settings" novalidate>
+        <div class="sectionHead"><h2 data-studio="preferences">桌面偏好</h2></div>
+        <fieldset id="fields" disabled>
+          <legend class="srOnly" data-copy="legend">宠物设置项</legend>
+          <div class="row rowSize">
+            <label class="key" for="petSize" data-copy="sizeLabel">大小</label>
+            <input id="petSize" name="size" type="range" min="60" max="150" step="1" value="100" aria-describedby="sizeValue">
+            <output id="sizeValue" for="petSize">100%</output>
+            <button id="resetSize" type="button" data-copy="reset">重置为 100%</button>
+          </div>
+          <div class="row rowCheck">
+            <input id="bubbles" name="bubbles" type="checkbox" checked>
+            <label for="bubbles" data-copy="bubbles">显示任务气泡</label>
+          </div>
+        </fieldset>
+      </form>
+      <details class="importBox">
+        <summary data-studio="importTitle">导入宠物</summary>
+        <form id="codeForm" class="stack">
+          <label for="source" data-studio="source">代码来源</label>
+          <select id="source"><option value="petdex">Petdex</option><option value="codex">Codex Pets</option></select>
+          <label for="code" data-studio="code">宠物代码或官方链接</label>
+          <input id="code" type="text" required maxlength="4096" autocomplete="off" spellcheck="false">
+          <button id="importCode" class="primary" type="submit" data-studio="importCode">导入代码</button>
+        </form>
+        <div class="zipRow"><label for="zip" data-studio="zip">或导入本地 ZIP（最多 8 MiB）</label>
+          <input id="zip" type="file" accept=".zip,application/zip"></div>
+      </details>
+      <section id="collection" aria-labelledby="libraryTitle">
+        <div class="sectionHead"><h2 id="libraryTitle" data-studio="collection">本地库</h2><output id="localCount"></output></div>
+        <p class="lead" data-studio="libraryHint">选用一只宠物，让它出现在桌面上。</p>
+        <div class="cards" id="localGrid"></div>
+        <p id="localEmpty" class="notice" hidden></p>
+      </section>
+      </div>
+      <section id="community" aria-labelledby="communityTitle" hidden>
+        <div class="sectionHead"><h2 id="communityTitle" data-studio="discover">社区图鉴</h2>
+          <select id="sortBar" data-aria="sortBy" aria-label="排序方式"></select></div>
+        <p class="lead" data-studio="communityHint">加入的宠物会保存在本地库，不会切换当前宠物。</p>
+        <div class="catalogTools">
+          <div class="sources"><button type="button" data-source="petdex" aria-pressed="true">Petdex</button><button type="button" data-source="codex" aria-pressed="false">Codex Pets</button></div>
+          <form id="searchForm" role="search">
+            <input type="search" id="query" maxlength="160" data-aria="searchHint" data-placeholder="searchHint" aria-label="搜索宠物" placeholder="搜索宠物">
+            <button type="submit" data-studio="search">搜索</button>
+          </form>
+        </div>
+        <div id="catalogStatus" role="status" class="notice"></div>
+        <button id="retryCatalog" hidden type="button" data-studio="retry">重试</button>
+        <div id="catalogGrid" class="list"></div>
+        <div class="pager" id="pager" hidden>
+          <button id="prev" type="button" data-studio="prev">上一页</button><span id="pageNumber"></span>
+          <button id="next" type="button" data-studio="next">下一页</button>
+        </div>
+      </section>
+      <output id="status" role="status" aria-live="polite" data-state="idle"></output>
+      <button type="button" id="retrySettings" data-studio="retry" hidden>重试</button>
+      <output id="importStatus" role="status" class="notice"></output>
+    </main>
+    <script src="gallery.js"></script>
+    <script src="studio.js"></script>
+    <script src="local-remove.js"></script>
+    <script src="settings.js"></script>
+    <script src="pet-entry.js"></script>
+  </body>
+</html>

@@ -156,10 +156,31 @@ function buildResult(source, code, manifest, spriteBytes, fallbackName, spritePa
   };
 }
 
-async function fromPetdex(code, transport) {
-  const scriptUrl = `https://petdex.dev/api/install/${encodeURIComponent(code)}`;
-  const script = await request(transport, scriptUrl, MAX_SCRIPT_BYTES);
-  const assets = petdexAssets(script);
+async function communityAssets(code, transport) {
+  let bytes;
+  try {
+    bytes = await request(transport, `https://petdex.dev/api/install-pet/${code}`, MAX_JSON_BYTES);
+  } catch (error) {
+    // Older listings may only publish the text installer. Never downgrade malformed metadata.
+    if (/HTTP (?:404|410)$/.test(error.message)) return null;
+    throw error;
+  }
+  const payload = JSON.parse(bytes.toString("utf8"));
+  const row = payload?.pet ?? payload;
+  if (!row || (row.slug !== undefined && row.slug !== code)) throw Error("Unexpected Petdex metadata");
+  const manifestUrl = row.petJsonUrl ?? row.petJsonPath ?? row.manifestUrl;
+  return {
+    manifestUrl: safePetdexAsset(manifestUrl, /\.json$/i),
+    spriteUrl: safePetdexAsset(row.spritesheetUrl ?? row.spritesheetPath ?? row.spriteUrl, /\.(?:webp|png)$/i),
+  };
+}
+
+async function fromPetdex(code, transport, community) {
+  let assets = community ? await communityAssets(code, transport) : null;
+  if (!assets) {
+    const script = await request(transport, `https://petdex.dev/api/install/${code}`, MAX_SCRIPT_BYTES);
+    assets = petdexAssets(script); // Extract URLs only; the installer is never executed.
+  }
   const [manifestBytes, spriteBytes] = await Promise.all([
     request(transport, assets.manifestUrl, MAX_JSON_BYTES),
     request(transport, assets.spriteUrl, MAX_SPRITE_BYTES),
@@ -187,10 +208,11 @@ async function fromCodex(code, transport) {
   return buildResult("codex", code, manifest, spriteBytes, pet.name || code, manifest.spritesheetPath || "spritesheet.webp");
 }
 
-async function fromCode(text, source, transport) {
+async function fromCode(text, source, transport, { community = false } = {}) {
   if (typeof transport !== "function") throw new Error("transport must be async (url, maxBytes) => Buffer");
   const parsed = parseCode(text, source);
-  return parsed.source === "petdex" ? fromPetdex(parsed.code, transport) : fromCodex(parsed.code, transport);
+  if (community && (parsed.source !== source || text !== parsed.code)) throw Error("Expected a community pet slug");
+  return parsed.source === "petdex" ? fromPetdex(parsed.code, transport, community) : fromCodex(parsed.code, transport);
 }
 
 function normalizedAssetPath(manifestPath, assetPath) {
@@ -231,4 +253,4 @@ function fromZip(buffer) {
   };
 }
 
-module.exports = { fromCode, fromZip, parseCode };
+module.exports = { fromCode, fromZip, parseCode, validSource, normalizeSlug };

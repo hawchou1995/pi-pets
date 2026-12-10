@@ -135,7 +135,7 @@ function openLibrary(root) {
       save({ ...data, size: percent });
       return true;
     },
-    put(pack) {
+    put(pack, { activate = true } = {}) {
       if (
         !pack ||
         typeof pack.id !== "string" ||
@@ -170,8 +170,7 @@ function openLibrary(root) {
       if (!fs.existsSync(file)) atomic(file, pack.bytes);
       save({
         ...data,
-        active: id,
-        manualSelection: true,
+        ...(activate ? { active: id, manualSelection: true } : {}),
         pets: [...data.pets.filter((p) => p.id !== id), pet],
       });
       if (
@@ -186,6 +185,30 @@ function openLibrary(root) {
       }
       return id;
     },
+    // Deleting the last pet that points at an image removes that file once, so an image another pet
+    // still reads survives. Removing the active pet hands the desk back to Moss and marks the choice
+    // as manual, so the default-pet seed can never silently download it again.
+    remove(id) {
+      if (id === builtin.id) throw Error("Built-in pet cannot be removed");
+      const pet = data.pets.find((p) => p.id === id);
+      if (!pet) throw Error("Unknown pet");
+      const pets = data.pets.filter((p) => p.id !== id);
+      const active = data.active === id ? builtin.id : data.active;
+      save({
+        ...data,
+        pets,
+        active,
+        manualSelection: data.active === id ? true : data.manualSelection,
+      });
+      if (!pets.some((p) => p.revision === pet.revision)) {
+        try {
+          fs.unlinkSync(path.join(dir, pet.revision));
+        } catch {
+          /* orphan does not affect reads */
+        }
+      }
+      return active;
+    },
     image(id) {
       const p = data.pets.find((p) => p.id === id);
       if (!p) throw Error("Unknown pet");
@@ -193,4 +216,4 @@ function openLibrary(root) {
     },
   };
 }
-module.exports = { openLibrary };
+module.exports = { openLibrary, petLibraryId: digest };

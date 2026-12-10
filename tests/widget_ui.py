@@ -37,6 +37,7 @@ with sync_playwright() as pw:
       window.calls = []; window.hideFails = false;
       window.pluginBridge = {invoke: async (c,p) => {
         window.calls.push(c);
+        if(c==='ui.revealView') {window.reveals=(window.reveals||[]).concat(p.viewId);return true;}
         if(c==='app.getAppearance') return {locale:'zh-CN'};
         if(c==='pet.attach') return {openBook:false,openRequest:sample.openRequest};
         if(c==='pet.state') return sample;
@@ -93,7 +94,7 @@ with sync_playwright() as pw:
     assert boxes == {'offPet': True, 'overBar': False, 'overGear': False, 'insideWindow': True}, boxes
     expect(page.locator('#miniSettings')).not_to_have_attribute('aria-haspopup', re.compile('.*'))
     assert page.locator('#miniSettings').get_attribute('aria-expanded') is None
-    assert page.locator('#miniSettings').get_attribute('aria-controls') == 'book'
+    assert page.locator('#miniSettings').get_attribute('aria-controls') is None
     assert page.locator('#miniSettings').get_attribute('title') == '设置'
     assert page.locator('#miniSettings').get_attribute('aria-label') == '设置'
     assert page.locator('#pencil').count() == 0
@@ -418,7 +419,8 @@ with sync_playwright() as pw:
     # new-chat hint (the host exposes no SDK entry for that), still without any chat call.
     page.locator('#petDock').hover(); page.locator('#miniSettings').click()
     page.clock.run_for(300)
-    expect(page.locator('#book')).to_be_visible()
+    expect(page.locator('#book')).to_be_hidden()
+    assert page.evaluate('window.reveals') == ['pi-pets-settings']
     expect(page.locator('#hint')).to_be_hidden()
     assert page.locator('#hint').text_content() == '', page.locator('#hint').text_content()
     assert [c for c in page.evaluate('window.calls') if 'chat' in c.lower()] == [], page.evaluate('window.calls')
@@ -524,6 +526,9 @@ with sync_playwright() as pw:
     page.clock.run_for(500); expect(page.locator('#bubble')).to_be_hidden()
     # The approved menu path opens the book for the import entries.
     page.locator('#petDock').click(button='right'); page.locator('#menuSettings').click()
+    expect(page.locator('#book')).to_be_hidden()
+    assert page.evaluate('window.reveals')[-1] == 'pi-pets-settings'
+    page.locator('#figure').focus(); page.keyboard.press('Enter')
     expect(page.locator('#book')).to_be_visible()
     # Opening lands on the size slider, the first control of the book (widget.js book()).
     expect(page.locator('#petSize')).to_be_focused()

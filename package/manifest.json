@@ -2,22 +2,22 @@
   "schemaVersion": 1,
   "id": "io.github.hawchou1995.pi-pets",
   "name": "Pi Pets",
-  "version": "0.3.5",
-  "description": "An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.",
+  "version": "0.3.13",
+  "description": "A desktop pet with a local collection and community catalogs in Pet Settings.",
   "author": "hawchou1995",
   "homepage": "https://github.com/hawchou1995/pi-pets",
   "license": "MIT",
   "categories": ["fun", "productivity"],
   "engines": {"piDesktop": ">=0.25.0-beta.1"},
   "main": "main.js",
-  "ui": {"shape":"widget","panel":"renderer/index.html","width":285,"height":380,"alwaysOnTop":true,"resizable":true,"title":{"en":"Pi Pets","zh-CN":"Pi 宠物伙伴"}},
-  "changelog": {"en":"Dragging moves the window without resizing it, and the size stays put under fractional display scaling. Release, hover exit and stop now cut the animation immediately.","zh-CN":"拖动改为移动窗口，不再改变窗口尺寸；分数缩放下多次拖动不再越拖越大。松手、移出悬停和停止时动画立即截断。"},
-  "contributes": {"commands":[{"id":"pi-pets.open","title":"Pi Pets · 宠物伙伴","keywords":["pet","宠物"]}]},
-  "permissions": ["ui.panel","net.fetch","session.observe","session.read.all"],
+  "ui": {"shape":"widget","panel":"renderer/index.html","width":150,"height":176,"alwaysOnTop":true,"resizable":true,"title":{"en":"Pi Pets","zh-CN":"Pi 宠物伙伴"}},
+  "changelog": {"en":"Switching catalogs or sort orders keeps the last submitted search, including when the search box has an unsent edit.","zh-CN":"切换社区来源或排序时沿用上次提交的搜索；输入或清空后，按回车或点击搜索才生效。"},
+  "contributes": {"commands":[{"id":"pi-pets.open","title":"Pi Pets · 宠物伙伴","keywords":["pet","宠物"]}],"views":[{"id":"pi-pets-settings","title":{"en":"Pet Settings","zh-CN":"宠物设置"},"icon":"wrench","order":46,"entry":"renderer/settings.html","placement":"sidebar","scope":"global"}]},
+  "permissions": ["ui.panel","ui.view","net.fetch","session.observe","session.read.all"],
   "net": {"domains":["petdex.dev","assets.petdex.dev","codex-pet.org","assets.codex-pet.org"]},
   "activationEvents": ["onStartup","onCommand:pi-pets.open"],
   "i18n": {
-    "en": {"name":"Pi Pets","description":"An animated desktop pet that follows your tasks. Import Petdex and Codex Pets by code or ZIP.","safetyNotes":"Reads local session activity for task bubbles. Contacts Petdex to download the default pet when missing, and contacts the listed pet sites for manual imports. Task content is never sent to pet sites. ZIP files are processed as data and not executed."},
-    "zh-CN": {"name":"Pi 宠物伙伴","description":"会跟着任务开工、等待和庆祝的桌宠。支持从 Petdex 和 Codex Pets 通过代码或 ZIP 导入宠物。","safetyNotes":"在本机读取会话活动以显示任务气泡。没有默认宠物时从 Petdex 下载，手动导入也会访问清单列出的站点。不会向宠物网站发送任务正文。ZIP 仅作为数据读取，不执行其中的代码。"}
+    "en": {"name":"Pi Pets","description":"Manage your desktop pet, collection and community imports in Pet Settings.","safetyNotes":"Session activity stays on this device. Browsing and importing contacts the selected community; only search terms and pet identifiers are sent. ZIP contents are read as data, not executed."},
+    "zh-CN": {"name":"Pi 宠物伙伴","description":"在宠物设置中管理桌宠、浏览社区并导入新伙伴。","safetyNotes":"会话活动仅在本机处理。浏览或导入时访问对应社区；不会发送任务正文。ZIP 仅作为数据读取，不执行其中代码。"}
   }
 }

@@ -1,19 +1,25 @@
 "use strict";
-const { openLibrary } = require("./lib/library.cjs");
+const { openLibrary, petLibraryId } = require("./lib/library.cjs");
 const { fromCode, fromZip } = require("./lib/import.cjs");
+const { createCatalog } = require("./lib/catalog.cjs");
 const { startTasks } = require("./lib/tasks.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
 const { DEFAULT_PET, fetchDefaultPet } = require("./lib/default-pet.cjs");
 const { randomUUID } = require("node:crypto");
 const NAME = "pi-pets.open";
 const MAX = 8 * 1024 * 1024;
+// The host has no "is the pet window open" query, and ui.openPanel() reuses an existing window by
+// raising and focusing it. The plugin therefore reads the poll the widget already sends (pet.attach
+// then pet.state every 450 ms): a window that stopped calling is gone. 3 s is several missed polls.
+const PANEL_LIVENESS_MS = 3000;
 let library,
   stop,
   job,
   task,
   pending,
   generation = 0;
-let attached, openRequest, defaultStatus;
+let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus;
+let catalog, sidebarJob, communityJob, decodeTimer;
 let delegation = { running: null, notice: null };
 function inputBytes(base64) {
   if (
@@ -77,6 +83,45 @@ function applyDelegation(value) {
   }
   delegation = next;
 }
+/* One window per request. ui.openPanel() always ends in existing.show()/existing.focus() for a
+   window that is already there, so it is only called while no pet is running; a request that
+   arrives while the pet is alive is delivered through pet.state instead. The SDK has no focus
+   switch, so a window that really has to be restored or created is shown and focused by the host -
+   the plugin never claims otherwise, it only refuses to raise a pet that is already on screen. */
+function panelAlive(now = Date.now()) {
+  // A minimized or hidden window keeps polling, so a heartbeat alone is not presence: the widget
+  // reports its own visibility too, and a pet nobody can see is not a running pet.
+  if (attached !== true || visible !== true || panelSeen <= 0) return false;
+  return now - panelSeen <= PANEL_LIVENESS_MS;
+}
+/* `book` marks a request that also asks for the pet book (the command). The settings page only wants
+   the pet window on screen, so its request carries no book: it never bumps the book counter and can
+   therefore never pop the book on a new, restored or already running window. */
+async function openWindow(book = false) {
+  // A request that arrives while the pet is running is answered by that window's own poll, so the
+  // plugin never calls ui.openPanel() for it: the host would show() and focus() a window that is
+  // already up. A book request answered this way is spent, so a later reconnect of the same window
+  // must not deliver it a second time.
+  if (panelAlive()) {
+    if (book) handledRequest = openRequest;
+    return { opened: false };
+  }
+  // A request that is still opening owns the window: a second caller waits for it instead of asking
+  // the host again, so two quick requests can never turn into two windows. A rejection clears the
+  // shared promise, so the caller sees the error and the next attempt is a fresh one.
+  if (!opening) {
+    opening = Promise.resolve()
+      .then(() => pi.ui.openPanel({ title: "Pi Pets" }))
+      .finally(() => {
+        opening = null;
+      });
+  }
+  // The new window identifies itself through pet.attach, and it may already have done so before the
+  // host confirmed the open: nothing here clears that attach, so a window that is up is never asked
+  // for a second time.
+  await opening;
+  return { opened: true };
+}
 const transport = (url, maxBytes) => fetchBytes(req => pi.net.fetch(req), url, maxBytes);
 async function seedDefault(epoch) {
   if (!library.needsDefault()) return;
@@ -97,8 +142,14 @@ async function onLoad() {
   task = { state: "idle", text: "", at: 0 };
   delegation = { running: null, notice: null };
   job = null;
+  catalog = createCatalog(transport);
+  sidebarJob = communityJob = false;
   attached = false;
+  visible = false;
   openRequest = 0;
+  handledRequest = 0;
+  panelSeen = 0;
+  opening = null;
   defaultStatus = null;
   stop = await startTasks(
     pi,
@@ -111,11 +162,15 @@ async function onLoad() {
     id: NAME,
     title: "Open Pi Pets",
     run: async () => {
+      // The command also asks for the book. The request is counted before the window opens: a window
+      // created by this request has to see its own request on pet.attach, while a second run reaches
+      // the running widget instead.
       openRequest++;
-      await pi.ui.openPanel({ title: "Pi Pets" });
+      await openWindow(true);
     },
   });
-  await pi.ui.openPanel({ title: "Pi Pets" });
+  // Startup shows the pet without a book request.
+  await openWindow();
   if (pi.plugin.getManifest()?.permissions?.includes("net.fetch")) void seedDefault(generation);
 }
 async function onUnload() {
@@ -123,26 +178,78 @@ async function onUnload() {
   try {
     if (stop) await stop();
   } finally {
+    clearTimeout(decodeTimer);
+    catalog = null;
     stop = null;
     library = null;
     pending = null;
     job = null;
+    opening = null;
+    visible = false;
+    panelSeen = 0;
     await pi.commands.unregister(NAME);
   }
 }
 async function onPanelInvoke(channel, p = {}) {
   if (!library) throw Error("Plugin is not ready");
   switch (channel) {
+    // Read-only view of the shared library, so the sidebar settings page never mutates state by
+    // merely opening: imports and writes stay on the existing channels below.
+    case "pet.settings":
+      return library.snapshot();
+    // The settings page's own entry to the desktop pet: show the pet, never the book. It carries no
+    // book request, so a window this request creates or restores opens without one, and a book
+    // request the command already spent stays spent. A window that is up is never raised or
+    // duplicated: only the host can restore a pet, and it focuses whatever it restores.
+    case "pet.open":
+      return openWindow();
     case "pet.attach": {
-      const openBook = attached || openRequest > 0;
+      panelSeen = Date.now();
+      // The widget reports whether the window can actually be seen; a minimized or hidden window is
+      // not a running pet, so the next request may ask the host to restore it.
+      visible = p.visible !== false;
+      // A window answers each request once. A reconnect of the same window replays an already
+      // delivered request, so it must not pop the book again.
+      const openBook = openRequest > handledRequest;
+      handledRequest = openRequest;
       attached = true;
       return { openBook, openRequest };
     }
+    // Visibility edges only: the poll below carries no visibility, so a window that is minimized
+    // (and therefore still polling from a throttled timer) stops counting as a running pet.
+    case "pet.visible":
+      if (typeof p.visible !== "boolean") throw Error("Invalid visibility");
+      visible = p.visible;
+      if (visible) panelSeen = Date.now();
+      return true;
+    // The widget reports that it is going away (hide button, window closed) so the next request may
+    // create a window again without waiting out the liveness window.
+    case "pet.detach":
+      attached = false;
+      visible = false;
+      panelSeen = 0;
+      return true;
+    case "pet.catalog": {
+      const result = await catalog(p);
+      return { ...result, items: result.items.map(item => ({ ...item, libraryId: petLibraryId(`${p.source}:${item.slug}`) })) };
+    }
+    case "pet.job":
+      if (!job || p.token !== job.token) throw Error("Expired import token");
+      return { ...job };
     case "pet.state":
-      return { ...library.snapshot(), task, delegation, job, openRequest, defaultStatus: library.needsDefault() ? defaultStatus : null };
+      // The widget's 450 ms poll is the only presence signal the host offers.
+      panelSeen = Date.now();
+      return { ...library.snapshot(), task, delegation, job: sidebarJob ? null : job, openRequest, defaultStatus: library.needsDefault() ? defaultStatus : null };
     case "pet.choose":
       library.choose(p.id);
       return true;
+    // Both entries delete through this one channel: the id is checked here, the library keeps its
+    // built-in guard, its atomic index write and the shared-image rule. The caller gets the new
+    // snapshot, which is exactly what the grid paints next.
+    case "pet.remove":
+      if (typeof p.id !== "string" || !p.id) throw Error("Invalid pet id");
+      library.remove(p.id);
+      return library.snapshot();
     case "pet.bubbles":
       library.bubbles(p.enabled);
       return true;
@@ -160,7 +267,7 @@ async function onPanelInvoke(channel, p = {}) {
         throw Error("Expired preview");
       try {
         if (p.valid !== true) throw Error("Image could not be decoded");
-        job = { token: p.token, status: "done", id: library.put(pending) };
+        job = { token: p.token, status: "done", id: library.put(pending, { activate: !communityJob }) };
       } catch (e) {
         job = {
           token: p.token,
@@ -168,6 +275,7 @@ async function onPanelInvoke(channel, p = {}) {
           message: String(e.message).slice(0, 180),
         };
       } finally {
+        clearTimeout(decodeTimer);
         pending = null;
       }
       return true;
@@ -184,18 +292,33 @@ async function onPanelInvoke(channel, p = {}) {
           !["petdex", "codex"].includes(p.source))
       )
         throw Error("Invalid pet code");
+      for (const flag of ["sidebar", "community"]) {
+        if (p[flag] !== undefined && typeof p[flag] !== "boolean") throw Error("Invalid import flag");
+      }
+      if (p.community && (!p.sidebar || p.kind !== "code")) throw Error("Expected a sidebar community code import");
       const bytes = p.kind === "zip" ? inputBytes(p.base64) : null;
       const epoch = generation,
         token = randomUUID();
+      sidebarJob = p.sidebar === true;
+      communityJob = p.community === true;
       job = { token, status: "working" };
       Promise.resolve()
         .then(() =>
-          bytes ? fromZip(bytes) : fromCode(p.code, p.source, transport),
+          bytes ? fromZip(bytes) : fromCode(p.code, p.source, transport, { community: communityJob }),
         )
         .then((pack) => {
           if (generation !== epoch) return;
           pending = pack;
           job = { token, status: "decode" };
+          if (sidebarJob) {
+            // The sidebar can disappear without sending finish. Do not hand its ticket to the widget.
+            decodeTimer = setTimeout(() => {
+              if (job?.token !== token || job.status !== "decode") return;
+              pending = null;
+              job = { token, status: "error", message: "Sidebar preview expired" };
+            }, 60_000);
+            decodeTimer.unref?.();
+          }
         })
         .catch((error) => {
           if (generation === epoch)
