@@ -81,11 +81,13 @@ def run(page):
     assert 'sort' not in calls('pet.catalog')[-1]
     el('#query').fill('cat')
     el('#query').press('Enter')
-    for key in ['created_at','downloads','likes','views']:
+    for key in ['created_at','likes','views']:
         order.select_option(key)
         expect(el('.entry h3')).to_have_text('codex / cat / 0 '+key)
         assert calls('pet.catalog')[-1]==dict(source='codex',query='cat',page=0,sort=key)
     assert not order.locator('option[value=installed]').count()
+    # codex-pets.net publishes no download counter, so the page offers no download rank at all.
+    assert not order.locator('option[value=downloads]').count()
     search=el('#query')
     search.fill('dog')
     el('[data-source=petdex]').click()

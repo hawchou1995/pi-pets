@@ -2,8 +2,7 @@
 const family = new Map([
   ['petdex.dev', ['petdex.dev','assets.petdex.dev']],
   ['assets.petdex.dev', ['assets.petdex.dev']],
-  ['codex-pet.org', ['codex-pet.org','assets.codex-pet.org']],
-  ['assets.codex-pet.org', ['assets.codex-pet.org']]
+  ['codex-pets.net', ['codex-pets.net']]
 ]);
 async function fetchBytes(netFetch, raw, limit) {
   if(!Number.isSafeInteger(limit)||limit<=0||limit>8*1024*1024) throw Error('Invalid download limit');

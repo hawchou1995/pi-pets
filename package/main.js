@@ -1,6 +1,6 @@
 "use strict";
 const { openLibrary, petLibraryId } = require("./lib/library.cjs");
-const { fromCode, fromZip } = require("./lib/import.cjs");
+const { fromCode, fromZip, petIdentity } = require("./lib/import.cjs");
 const { createCatalog } = require("./lib/catalog.cjs");
 const { startTasks } = require("./lib/tasks.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
@@ -231,7 +231,7 @@ async function onPanelInvoke(channel, p = {}) {
       return true;
     case "pet.catalog": {
       const result = await catalog(p);
-      return { ...result, items: result.items.map(item => ({ ...item, libraryId: petLibraryId(`${p.source}:${item.slug}`) })) };
+      return { ...result, items: result.items.map(item => ({ ...item, libraryId: petLibraryId(petIdentity(p.source, item.slug)) })) };
     }
     case "pet.job":
       if (!job || p.token !== job.token) throw Error("Expired import token");

@@ -213,3 +213,21 @@ test("a removal rewrites the index atomically and leaves no temporary file behin
   assert.equal(onDisk.size, 100);
   assert.equal(openLibrary(root).snapshot().pets.length, 1);
 });
+test("a pet imported from codex-pets.net never overwrites the older codex-pet.org entry", (t) => {
+  const root = setup(t),
+    lib = openLibrary(root);
+  const legacy = lib.put({ ...pack("codex:buddy"), source: "codex" }, { activate: false });
+  const fresh = lib.put({ ...pack("codex-pets.net:buddy"), source: "codex" }, { activate: false });
+  assert.notEqual(legacy, fresh);
+  assert.deepEqual(lib.snapshot().pets.map((p) => p.id), ["sprout", legacy, fresh]);
+  assert.equal(lib.snapshot().pets[1].source, "codex");
+  // Re-importing the same site id replaces its own entry and leaves the old record intact.
+  assert.equal(
+    lib.put({ ...pack("codex-pets.net:buddy", "new"), source: "codex" }, { activate: false }),
+    fresh,
+  );
+  const reopened = openLibrary(root);
+  assert.deepEqual(reopened.snapshot().pets.map((p) => p.id), ["sprout", legacy, fresh]);
+  assert.equal(reopened.image(legacy), "data:image/webp;base64,YQ==");
+  assert.equal(reopened.image(fresh), "data:image/webp;base64,bmV3");
+});

@@ -5,13 +5,18 @@ const {validateSprite}=require('../package/lib/atlas.cjs');
 const {crc32}=require('../package/lib/zip.cjs');
 const {fetchBytes}=require('../package/lib/transport.cjs');
 const redirect=location=>({status:302,headers:{location}});
-test('production transport follows only the approved CDN; rejects cross-site and looping redirects',async()=>{
-  const origin='https://codex-pet.org/pet',dest='https://assets.codex-pet.org/pet'; const seen=[];
+test('production transport follows only the approved hosts; rejects cross-site, retired and looping redirects',async()=>{
+  const origin='https://codex-pets.net/api/pets/guga/download',dest='https://codex-pets.net/api/pets/guga/download?sig=2'; const seen=[];
   const b=await fetchBytes(async r=>{seen.push(r.url);assert.equal(r.redirect,'manual');return seen.length===1?redirect(dest):{status:200,bodyBase64:'YQ=='};},origin,1);
   assert.deepEqual(seen,[origin,dest]);assert.equal(b.toString(),'a');
   let calls=0;await assert.rejects(fetchBytes(async()=>{calls++;return redirect('https://petdex.dev/other');},origin,1),/Unapproved/);assert.equal(calls,1);
+  await assert.rejects(fetchBytes(async()=>{calls++;return redirect('https://codex-pet.org/other');},origin,1),/Unapproved/);
   await assert.rejects(fetchBytes(async()=>redirect(origin),origin,1),/Too many/);
   await assert.rejects(fetchBytes(async()=>({status:200,bodyBase64:'YWJj'}),origin,1),/too large/i);
+  // The retired Codex hosts and every other origin are refused before net.fetch is called.
+  await assert.rejects(fetchBytes(async()=>({status:200,bodyBase64:'YQ=='}),'https://codex-pet.org/api/pets/guga',1),/Unapproved/);
+  await assert.rejects(fetchBytes(async()=>({status:200,bodyBase64:'YQ=='}),'https://assets.codex-pet.org/pet',1),/Unapproved/);
+  await assert.rejects(fetchBytes(async()=>({status:200,bodyBase64:'YQ=='}),'http://codex-pets.net/x',1),/Unapproved/);
 });
 test('WebP inner dimensions must match VP8X canvas',()=>{
   const x=Buffer.alloc(18);x.write('VP8X');x.writeUInt32LE(10,4);x.writeUIntLE(1535,12,3);x.writeUIntLE(1871,15,3);

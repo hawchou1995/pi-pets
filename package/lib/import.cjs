@@ -9,8 +9,17 @@ const MAX_SCRIPT_BYTES = 128 * 1024;
 const MAX_JSON_BYTES = 256 * 1024;
 const MAX_SPRITE_BYTES = 4 * 1024 * 1024;
 const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
+// codex-pets.net validates its route ids with /^[a-z0-9]+(?:-[a-z0-9]+)*$/ (adapters/cloudflare-worker
+// src/api/constants.ts and validation.ts): single dashes only, never a leading or trailing dash, and
+// the site itself sets no length limit. The only local ceiling is the IPC code field, capped at 4096
+// characters before any request is built, so a long but structurally valid id is kept whole.
+const CODEX_CODE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const MAX_CODE_LENGTH = 4096;
 const PETDEX_HOSTS = new Set(["petdex.dev"]);
-const CODEX_HOSTS = new Set(["codex-pet.org"]);
+const CODEX_HOSTS = new Set(["codex-pets.net"]);
+// The former Codex site stays recognised only so its links can be refused with a clear message;
+// nothing in this file ever requests these hosts.
+const RETIRED_CODEX_HOSTS = new Set(["codex-pet.org", "assets.codex-pet.org"]);
 
 function validSource(source) {
   if (source !== "petdex" && source !== "codex") throw new Error('source must be "petdex" or "codex"');
@@ -19,16 +28,56 @@ function validSource(source) {
 
 function normalizeSlug(value, source) {
   const slug = String(value || "").trim().toLowerCase();
-  if (!SLUG.test(slug) || slug.length > 64 || (source === "codex" && slug.includes("--"))) {
-    throw new Error(`invalid ${source} pet code`);
+  if (source === "codex") {
+    if (slug.length > MAX_CODE_LENGTH || !CODEX_CODE.test(slug)) throw new Error("invalid codex pet code");
+    return slug;
   }
+  if (!SLUG.test(slug) || slug.length > 64) throw new Error(`invalid ${source} pet code`);
   return slug;
+}
+
+// One identity string per community pet. The library hashes it into the stored pet id and the
+// settings page hashes the same string to match catalog tiles against local pets, so both sides
+// must call this function. Petdex keeps its historical "petdex:<slug>". Codex now lives on
+// codex-pets.net and uses the site-qualified "codex-pets.net:<id>", which never collides with the
+// pets already imported from the retired codex-pet.org site ("codex:<slug>").
+const IDENTITY_PREFIX = { petdex: "petdex", codex: "codex-pets.net" };
+function petIdentity(source, code) {
+  validSource(source);
+  return `${IDENTITY_PREFIX[source]}:${String(code === undefined || code === null ? "" : code).trim().toLowerCase()}`;
 }
 
 function sourceFromHost(hostname) {
   if (PETDEX_HOSTS.has(hostname.toLowerCase())) return "petdex";
   if (CODEX_HOSTS.has(hostname.toLowerCase())) return "codex";
   return null;
+}
+
+function decodeSegment(value, label) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new Error(`unsupported ${label} pet link`);
+  }
+}
+
+// codex-pets.net publishes the same pet as a hash route (/#/pets/<id>), a share link
+// (/share/<id>), an API record (/api/pets/<id>) and a download link
+// (/api/pets/<id>/download?v=...). Only the id is taken from any of them: every request is built
+// from the validated id afterwards, so tracking parameters never reach the network.
+function codexRouteCode(url) {
+  const hash = url.hash.startsWith("#/") ? url.hash.slice(1).split("?")[0] : "";
+  // The hash route only exists at the site root: a link on any other path that also carries one
+  // would name two different pets, so it is refused instead of picking one.
+  if (url.pathname === "/" || url.pathname === "") {
+    const route = hash.match(/^\/pets\/([^/]+)\/?$/);
+    return route ? decodeSegment(route[1], "codex-pets.net") : null;
+  }
+  if (hash) throw new Error("unsupported codex-pets.net pet link");
+  const share = url.pathname.match(/^\/share\/([^/]+)\/?$/);
+  if (share) return decodeSegment(share[1], "codex-pets.net");
+  const api = url.pathname.match(/^\/api\/pets\/([^/]+)(?:\/download)?\/?$/);
+  return api ? decodeSegment(api[1], "codex-pets.net") : null;
 }
 
 function codeFromUrl(rawUrl) {
@@ -41,11 +90,14 @@ function codeFromUrl(rawUrl) {
   const source = sourceFromHost(url.hostname);
   if (!source) return null;
   if (url.protocol !== "https:" || url.username || url.password || url.port) throw new Error("pet links must use the official HTTPS site");
-  let match;
-  if (source === "petdex") match = url.pathname.match(/^\/(?:pets|install|api\/install)\/([^/]+)\/?$/);
-  else match = url.pathname.match(/^\/(?:[a-z]{2}\/)?pets\/([^/]+)\/?$/i);
-  if (!match) throw new Error(`unsupported ${source} pet link`);
-  return { source, slug: decodeURIComponent(match[1]) };
+  if (source === "petdex") {
+    const match = url.pathname.match(/^\/(?:pets|install|api\/install)\/([^/]+)\/?$/);
+    if (!match) throw new Error(`unsupported ${source} pet link`);
+    return { source, slug: decodeSegment(match[1], source) };
+  }
+  const slug = codexRouteCode(url);
+  if (!slug) throw new Error(`unsupported ${source} pet link`);
+  return { source, slug };
 }
 
 function parseCode(text, source) {
@@ -63,7 +115,7 @@ function parseCode(text, source) {
 
   const command = input.replace(/^(?:\$|>)\s*/, "");
   const petdexCommand = command.match(/^npx\s+(?:--yes\s+)?petdex\s+install\s+([a-z0-9][a-z0-9-]{0,63})\s*$/i);
-  const codexCommand = command.match(/^npx\s+(?:--yes\s+)?(?:codex-pet-installer|codex-pets)\s+add\s+([a-z0-9][a-z0-9-]{0,63})\s*$/i);
+  const codexCommand = command.match(/^npx\s+(?:--yes\s+)?(?:codex-pets|codex-pet-installer)\s+add\s+([a-z0-9][a-z0-9-]*)\s*$/i);
   const found = petdexCommand ? { source: "petdex", slug: petdexCommand[1] } : codexCommand ? { source: "codex", slug: codexCommand[1] } : null;
   if (found) {
     return { source: found.source, code: normalizeSlug(found.slug, found.source) };
@@ -71,8 +123,9 @@ function parseCode(text, source) {
 
   if (/^https?:\/\//i.test(input)) {
     let host;
-    try { host = new URL(input).hostname; } catch { /* reported below */ }
-    if (host && (host === "petdex.dev" || host === "codex-pet.org")) throw new Error("unsupported official pet URL");
+    try { host = new URL(input).hostname.toLowerCase(); } catch { /* reported below */ }
+    if (host && RETIRED_CODEX_HOSTS.has(host)) throw new Error("codex-pet.org links are retired; use a https://codex-pets.net link");
+    if (host && (host === "petdex.dev" || CODEX_HOSTS.has(host))) throw new Error("unsupported official pet URL");
     throw new Error("only official pet links are supported");
   }
   if (!source) throw new Error('a bare pet code requires source "petdex" or "codex"');
@@ -83,9 +136,9 @@ function parseCode(text, source) {
  * transport must cap the response while streaming (not only after buffering),
  * stay on HTTPS, and permit at most three redirects. Redirects must remain
  * within the originating service: petdex.dev -> petdex.dev/assets.petdex.dev;
- * assets.petdex.dev -> itself; codex-pet.org -> codex-pet.org/assets.codex-pet.org;
- * assets.codex-pet.org -> itself. This callback returns only bytes, so it is
- * the boundary that must enforce redirect targets and the supplied byte cap.
+ * assets.petdex.dev -> itself; codex-pets.net -> itself. This callback returns
+ * only bytes, so it is the boundary that must enforce redirect targets and the
+ * supplied byte cap.
  */
 async function request(transport, url, maxBytes) {
   let result;
@@ -147,7 +200,7 @@ function buildResult(source, code, manifest, spriteBytes, fallbackName, spritePa
   const safePath = safeManifestSpritePath(spritePath || manifest.spritesheetPath);
   const info = validateSprite(spriteBytes, safePath);
   return {
-    id: `${source}:${code}`,
+    id: petIdentity(source, code),
     name: displayName(manifest, fallbackName || code),
     mime: info.mime,
     bytes: spriteBytes,
@@ -189,23 +242,21 @@ async function fromPetdex(code, transport, community) {
   return buildResult("petdex", code, manifest, spriteBytes, code, manifest.spritesheetPath || "spritesheet.webp");
 }
 
+// codex-pets.net serves the whole package as a ZIP, so the response runs through exactly the same
+// archive checks as a manual ZIP import: one pet.json, a safe in-package spritesheet path, real
+// atlas geometry. The stored identity comes from the requested site id, never from the ZIP's own
+// manifest id, because the two are allowed to differ and the site id is the stable one.
 async function fromCodex(code, transport) {
-  const apiUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}`;
-  const rowBytes = await request(transport, apiUrl, MAX_JSON_BYTES);
-  let row;
-  try { row = JSON.parse(rowBytes.toString("utf8")); } catch (error) { throw new Error(`invalid Codex pet response: ${error.message}`); }
-  const pet = row && row.pet;
-  if (!pet || typeof pet !== "object" || Array.isArray(pet) || String(pet.slug || "").toLowerCase() !== code) {
-    throw new Error(`Codex pet not found: ${code}`);
-  }
-  const manifestUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}/files/pet.json`;
-  const spriteUrl = `https://codex-pet.org/api/pets/${encodeURIComponent(code)}/files/spritesheet.webp`;
-  const [manifestBytes, spriteBytes] = await Promise.all([
-    request(transport, manifestUrl, MAX_JSON_BYTES),
-    request(transport, spriteUrl, MAX_SPRITE_BYTES),
-  ]);
-  const manifest = readManifest(manifestBytes);
-  return buildResult("codex", code, manifest, spriteBytes, pet.name || code, manifest.spritesheetPath || "spritesheet.webp");
+  const archive = await request(transport, `https://codex-pets.net/api/pets/${encodeURIComponent(code)}/download`, MAX_ARCHIVE_BYTES);
+  const { manifest, spriteEntry, info } = readZipPackage(archive);
+  return {
+    id: petIdentity("codex", code),
+    name: displayName(manifest, code),
+    mime: info.mime,
+    bytes: spriteEntry.bytes,
+    description: manifestDescription(manifest),
+    source: "codex",
+  };
 }
 
 async function fromCode(text, source, transport, { community = false } = {}) {
@@ -227,7 +278,7 @@ function normalizedAssetPath(manifestPath, assetPath) {
   return parts.join("/").normalize("NFC").toLowerCase();
 }
 
-function fromZip(buffer) {
+function readZipPackage(buffer) {
   if (!Buffer.isBuffer(buffer)) throw new Error("ZIP input must be a Buffer");
   if (buffer.length > MAX_ARCHIVE_BYTES) throw new Error("ZIP archive exceeds 8 MiB");
   const entries = unzip(buffer);
@@ -238,10 +289,14 @@ function fromZip(buffer) {
   const manifest = readManifest(manifestEntry.bytes);
   const spritePath = safeManifestSpritePath(manifest.spritesheetPath);
   const lookup = new Map(files.map((entry) => [entry.name.normalize("NFC").toLowerCase(), entry]));
-  const spriteKey = normalizedAssetPath(manifestEntry.name, spritePath);
-  const spriteEntry = lookup.get(spriteKey) || lookup.get(spritePath.normalize("NFC").toLowerCase());
+  const spriteEntry = lookup.get(normalizedAssetPath(manifestEntry.name, spritePath)) || lookup.get(spritePath.normalize("NFC").toLowerCase());
   if (!spriteEntry) throw new Error(`ZIP spritesheet not found: ${spritePath}`);
   const info = validateSprite(spriteEntry.bytes, spritePath);
+  return { manifest, spritePath, spriteEntry, info };
+}
+
+function fromZip(buffer) {
+  const { manifest, spriteEntry, info } = readZipPackage(buffer);
   const hash = createHash("sha256").update(buffer).digest("hex");
   return {
     id: `zip:${hash}`,
@@ -253,4 +308,4 @@ function fromZip(buffer) {
   };
 }
 
-module.exports = { fromCode, fromZip, parseCode, validSource, normalizeSlug };
+module.exports = { fromCode, fromZip, parseCode, petIdentity, validSource, normalizeSlug };

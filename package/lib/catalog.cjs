@@ -1,26 +1,16 @@
 "use strict";
 
 const { validSource, normalizeSlug } = require("./import.cjs");
-const PAGE = 24, TTL = 5 * 60_000, INDEX_LIMIT = 8 * 1024 * 1024, SEARCH_LIMIT = 512 * 1024;
-const origins = { petdex: "https://petdex.dev", codex: "https://codex-pet.org" };
-
-// The Codex index publishes exactly these four fields. Nothing stands in for them: a row that only
-// carries `installs`, `favorites`, `impressions` or a camelCase date has no download, like, view or
-// creation time, and ranking by a number the site never published would invent an order.
-const FIELDS = ["created_at", "downloads", "likes", "views"];
-
-// Ordering is a property of each site's whole index, never of one page. Petdex names its orders and
-// ranks them itself; Codex ships one flat list, so its orders are exactly those of its own fields.
-// The empty string is "the site's own order", which is what the page asks for until someone picks.
-const SORTS = { petdex: ["recent", "popular", "installed"], codex: FIELDS };
+const PAGE = 24, TTL = 5 * 60_000, LIMIT = 512 * 1024;
+const ORIGIN = { petdex: "https://petdex.dev", codex: "https://codex-pets.net" };
+const HOSTS = { petdex: ["petdex.dev", "assets.petdex.dev"], codex: ["codex-pets.net"] };
+const PETDEX_ASSETS = "https://assets.petdex.dev";
 
 function clean(value, max) {
   return typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f\s]+/g, " ").trim().slice(0, max) : "";
 }
 
-// Upstream calls an author either a plain string (manifest, creator) or a record with a name, and
-// older rows carry the serialized "@{name=…; imageUrl=…}" form of that record. Only the name is
-// ever shown, so the image URL and the rest of the record never reach the page.
+// An author is a plain string, a record with a name, or the serialized "@{name=…; imageUrl=…}" older form.
 function person(value) {
   if (typeof value === "string") {
     const named = /^@?\{\s*name\s*=\s*([^;{}]*)/i.exec(value);
@@ -29,111 +19,105 @@ function person(value) {
   return value && typeof value === "object" ? clean(value.name, 96) : "";
 }
 
+// A picture comes only from that site's own hosts, over HTTPS, with no credentials and no odd port.
 function imageUrl(value, source) {
   if (typeof value !== "string" || !value || value.length > 2048) return null;
-  const origin = origins[source];
   try {
-    const url = new URL(value, origin);
-    if (url.protocol !== "https:" || url.username || url.password || ![origin, origin.replace("://", "://assets.")].includes(url.origin)) return null;
-    return url.href;
+    const url = new URL(value, ORIGIN[source]);
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    return HOSTS[source].includes(url.hostname) ? url.href : null;
   } catch { return null; }
 }
 
-function normalize(row, source) {
-  if (typeof row?.slug !== "string") return null;
-  let slug;
-  try { slug = normalizeSlug(row.slug, source); } catch { return null; }
-  const dex = source === "petdex";
-  return {
-    slug, name: clean(dex ? row.displayName : row.name, 96) || slug,
-    author: person(dex ? row.submittedBy : row.creator),
-    description: clean(row.description, 480),
-    image: imageUrl(dex ? row.spritesheetUrl ?? row.spritesheetPath : row.image_url, source),
-  };
+// A published zero is a real zero; any other non-count (string, boolean, negative, fraction, unsafe) is null.
+function count(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value || 0 : null;
 }
 
-// The Codex index is one whole-catalog list: a card per slug, first row wins.
+// Everything that differs between the two catalogs; `offset` marks the integer cursor Petdex pages by
+// (codex-pets.net counts 1-based pages instead).
+const CODEX_SORT = { created_at: "new", likes: "popular", views: "views" };
+const SITES = {
+  petdex: {
+    origin: ORIGIN.petdex, path: "/api/pets/search", error: "Invalid Petdex search results",
+    sorts: ["recent", "popular", "installed"], offset: true,
+    // One endpoint serves browse and search; `cursor` is an integer offset and boundary slugs repeat.
+    params: (page, query, sort) => new URLSearchParams({ limit: PAGE, cursor: page * PAGE,
+      ...(query && { q: query }), ...(sort && { sort }) }).toString(),
+    cover: row => ({ image: imageUrl(row.spritesheetUrl ?? row.spritesheetPath, "petdex"), fallbackImage: null }),
+    id: row => row.slug,
+    author: row => person(row.submittedBy),
+    // No preview field in the list; the site's own pet page uses a bounded six-frame strip, built here
+    // from the already validated slug and only when the row has a safe picture. `installCount` is an
+    // installation total, never a download or a view.
+    preview: (image, slug) => image && `${PETDEX_ASSETS}/pets/${slug}/preview.webp`,
+    stats: row => ({ downloads: count(row.metrics?.zipDownloadCount), likes: count(row.metrics?.likeCount), views: null }),
+  },
+  codex: {
+    origin: ORIGIN.codex, path: "/api/pets", error: "Invalid Codex catalog",
+    sorts: Object.keys(CODEX_SORT),
+    // The site ranks likes and views only, under its own names, and serves 1-based pages.
+    params: (page, query, sort) => new URLSearchParams({ page: page + 1, pageSize: PAGE,
+      ...(query && { q: query }), ...(sort && { sort: CODEX_SORT[sort] }) }).toString(),
+    cover: row => {
+      const poster = imageUrl(row.posterUrl, "codex"), sheet = imageUrl(row.spritesheetUrl, "codex");
+      return { image: poster || sheet, fallbackImage: poster && sheet && poster !== sheet ? sheet : null };
+    },
+    id: row => row.id,
+    author: row => clean(row.ownerName, 96) || clean(row.ownerHandle, 96),
+    stats: row => ({ downloads: count(row.downloadCount), likes: count(row.likeCount), views: count(row.viewCount) }),
+  },
+};
+
+// The fields both sites publish under the same name are read once here. `slug` is the identity every
+// other field is built from, so a row without a legal one is dropped rather than shown.
+function normalize(row, source) {
+  if (!row || typeof row !== "object") return null;
+  const site = SITES[source], id = site.id(row);
+  if (typeof id !== "string") return null;
+  try {
+    const slug = normalizeSlug(id, source), { image, fallbackImage } = site.cover(row);
+    return { slug, name: clean(row.displayName, 96) || slug, author: site.author(row),
+      description: clean(row.description, 480), image, fallbackImage,
+      preview: site.preview?.(image, slug) ?? null, stats: site.stats(row) };
+  } catch { return null; }
+}
+
+// One card per slug: a page that repeats a row still paints one card for it.
 function unique(items) {
   const seen = new Set();
   return items.filter(item => !seen.has(item.slug) && seen.add(item.slug));
 }
 
-function pageOf(items, start) {
-  return { items: items.slice(start, start + PAGE), hasMore: start + PAGE < items.length };
-}
-
-// The community APIs disagree on how a page ends: Petdex reports `total` and a numeric
-// `nextCursor`, older Codex payloads only a row count. Never infer "more" from an empty string or
-// a cursor that did not advance, or a short last page turns into an endless one.
-function hasMore(data, start, rows) {
-  const total = data?.total;
-  if (Number.isSafeInteger(total) && total >= 0) return start + rows < total;
-  const next = data?.nextCursor;
-  if (typeof next === "number" && Number.isSafeInteger(next)) return next > start;
-  if (typeof next === "string" && next) return next !== String(start);
-  if (data && Object.hasOwn(data, "nextCursor")) return false;
-  return rows >= PAGE;
+// A page never claims another from an empty page, an empty cursor or a cursor that did not advance,
+// so paging always terminates. Both sites publish `total`; Petdex compares the rows it just returned
+// and an integer `nextCursor`, codex-pets.net compares whole page slots and `totalPages`.
+function hasMore(source, data, page, rows) {
+  const start = page * PAGE, total = data?.total;
+  if (SITES[source].offset) {
+    if (Number.isSafeInteger(total) && total >= 0) return start + rows < total;
+    const next = data?.nextCursor;
+    if (typeof next === "number" && Number.isSafeInteger(next)) return next > start;
+    if (typeof next === "string" && next) return next !== String(start);
+    return data && Object.hasOwn(data, "nextCursor") ? false : rows >= PAGE;
+  }
+  if (!rows) return false;
+  if (Number.isSafeInteger(total) && total >= 0) return start + PAGE < total;
+  const pages = data?.totalPages;
+  return Number.isSafeInteger(pages) && pages >= 0 ? page + 1 < pages : rows >= PAGE;
 }
 
 // A rank the page may ask for, checked before any transport so a bad value costs no request.
 function sortValue(source, value) {
   if (value === undefined || value === null || value === "") return "";
-  if (typeof value !== "string" || !SORTS[source].includes(value)) throw Error("Invalid catalog sort");
+  if (typeof value !== "string" || !SITES[source].sorts.includes(value)) throw Error("Invalid catalog sort");
   return value;
 }
 
-function field(row, key) {
-  if (!row || typeof row !== "object" || !Object.hasOwn(row, key)) return undefined;
-  return row[key];
-}
-
-// Anything that is not a finite, non-negative number is missing, never zero: a pet without the
-// counter belongs after the ones that have it, so an unknown or impossible value never poses as the
-// smallest true one.
-function count(value) {
-  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
-  if (typeof value !== "string") return null;
-  const text = value.trim();
-  if (!text) return null;
-  const parsed = Number(text);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
-}
-
-// A timestamp is an ISO string, epoch seconds or epoch milliseconds; normalizing to milliseconds
-// keeps one ordering even when a payload mixes the three.
-function stamp(value) {
-  const parsed = count(value);
-  if (parsed !== null) return parsed < 1e11 ? parsed * 1000 : parsed;
-  if (typeof value !== "string") return null;
-  const at = Date.parse(value);
-  return Number.isFinite(at) && at >= 0 ? at : null;
-}
-
-const MEASURE = { created_at: stamp, downloads: count, likes: count, views: count };
-
-function metrics(row) {
-  const out = {};
-  for (const key of FIELDS) out[key] = MEASURE[key](field(row, key));
-  return out;
-}
-
-// Stable descending order with missing values last: rows the ranking cannot separate keep the
-// site's own order, so turning a page never reshuffles cards of equal rank.
-function ranked(entries, key) {
-  return entries
-    .map((entry, at) => ({ entry, at }))
-    .sort((a, b) => {
-      const x = a.entry.metrics[key], y = b.entry.metrics[key];
-      if (x === null || y === null) return x === y ? a.at - b.at : x === null ? 1 : -1;
-      return y - x || a.at - b.at;
-    })
-    .map(pair => pair.entry);
-}
-
 function createCatalog(transport, now = Date.now) {
-  const cache = new Map(), pending = new Map(), ranks = new WeakMap();
+  const cache = new Map(), pending = new Map();
   let recent = [];
-  async function cached(url, cap, parse) {
+  async function cached(url, parse) {
     const time = now(), hit = cache.get(url);
     if (hit && time < hit.expires) return hit.value;
     if (pending.has(url)) return pending.get(url);
@@ -141,8 +125,8 @@ function createCatalog(transport, now = Date.now) {
     if (recent.length >= 16 || pending.size >= 4) throw Error("Catalog rate limit: try again shortly");
     recent.push(time);
     const work = (async () => {
-      const bytes = await transport(url, cap);
-      if (!Buffer.isBuffer(bytes) || bytes.length > cap) throw Error("Invalid catalog response size");
+      const bytes = await transport(url, LIMIT);
+      if (!Buffer.isBuffer(bytes) || bytes.length > LIMIT) throw Error("Invalid catalog response size");
       const value = parse(JSON.parse(bytes.toString("utf8")));
       cache.delete(url);
       if (cache.size >= 64) cache.delete(cache.keys().next().value);
@@ -153,55 +137,24 @@ function createCatalog(transport, now = Date.now) {
     try { return await work; } finally { pending.delete(url); }
   }
 
-  // Ordering the whole index costs one pass; the result lives as long as the index it came from,
-  // so paging and re-picking a rank never re-sort the same catalog twice.
-  function ordered(index, key) {
-    if (!key) return index;
-    let byKey = ranks.get(index);
-    if (!byKey) ranks.set(index, byKey = new Map());
-    if (!byKey.has(key)) byKey.set(key, ranked(index, key));
-    return byKey.get(key);
-  }
-
+  // One request per page: source, rank, keyword and page are all in the URL, so every combination is
+  // cached on its own and no page is ever cut out of a cached whole-catalog list.
   return async function catalog({ source, query = "", page = 0, sort = "" }) {
     validSource(source);
+    const site = SITES[source];
     sort = sortValue(source, sort);
     if (typeof query !== "string" || query.length > 160) throw Error("Invalid catalog query");
     if (!Number.isSafeInteger(page) || page < 0 || page > 100_000) throw Error("Invalid catalog page");
     query = query.trim();
-    const start = page * PAGE;
-    if (source === "codex") {
-      const index = await cached(origins.codex + "/api/pets", INDEX_LIMIT, rows => {
-        if (!Array.isArray(rows)) throw Error("Invalid Codex catalog");
-        return unique(rows.map(row => {
-          const item = normalize(row, source);
-          if (!item) return null;
-          const tags = Array.isArray(row.tags) ? row.tags.slice(0, 32).map(t => clean(t, 64)) : [];
-          const search = [item.slug, item.name, item.author, item.description, ...tags].join("\n").toLowerCase();
-          return { item, search, slug: item.slug, metrics: metrics(row) };
-        }).filter(Boolean));
-      });
-      const needle = query.toLowerCase();
-      const list = ordered(index, sort);
-      return pageOf(list.filter(entry => entry.search.includes(needle)).map(entry => entry.item), start);
-    }
-    // Petdex serves both the empty-query browse and the keyword search from one paged endpoint, and
-    // that is the only response that carries descriptions. `cursor` is an integer offset, and the
-    // rank is the site's own so a page is that slice of the globally ordered catalog.
-    const url = new URL("/api/pets/search", origins.petdex);
-    const params = { limit: String(PAGE), cursor: String(start) };
-    if (query) params.q = query;
-    if (sort) params.sort = sort;
-    url.search = new URLSearchParams(params).toString();
-    const current = await cached(url.href, SEARCH_LIMIT, data => {
-      if (!Array.isArray(data?.pets)) throw Error("Invalid Petdex search results");
-      const items = unique(data.pets.map(row => normalize(row, source)).filter(Boolean));
-      return { items, hasMore: hasMore(data, start, data.pets.length) };
+    const pageUrl = at => `${site.origin}${site.path}?${site.params(at, query, sort)}`;
+    const current = await cached(pageUrl(page), data => {
+      if (!Array.isArray(data?.pets)) throw Error(site.error);
+      return { items: unique(data.pets.map(row => normalize(row, source)).filter(Boolean)),
+        hasMore: hasMore(source, data, page, data.pets.length) };
     });
-    if (!start) return current;
-    // Petdex sometimes repeats the previous page's last slug. Keep offsets based on raw rows.
-    url.searchParams.set("cursor", String(start - PAGE));
-    const previous = cache.get(url.href);
+    if (!site.offset || !page) return current;
+    // Petdex repeats the previous page's last slug. Keep offsets based on raw rows.
+    const previous = cache.get(pageUrl(page - 1));
     if (!previous || now() >= previous.expires) return current;
     const shown = new Set(previous.value.items.map(item => item.slug));
     return { ...current, items: current.items.filter(item => !shown.has(item.slug)) };

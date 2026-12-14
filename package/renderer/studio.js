@@ -20,13 +20,14 @@
     empty: ["没有找到宠物。试试其他关键词或来源。", "No pets found. Try another search or source."],
     catalogError: ["未能读取图鉴。", "Could not load this catalog."],
     sortBy: ["排序方式", "Sort order"], sortDefault: ["默认顺序", "Default order"],
-    sortRecent: ["最新上架", "Newest listed"], sortPopular: ["最多点赞", "Most liked"],
-    sortInstalled: ["最多安装", "Most installed"], sortCreated: ["最新上传", "Newest upload"],
-    sortDownloads: ["最多下载", "Most downloaded"], sortLikes: ["最多点赞", "Most liked"],
+    sortRecent: ["最新上架", "Newest listed"], sortInstalled: ["最多安装", "Most installed"],
+    sortCreated: ["最新上传", "Newest upload"], sortLikes: ["最多点赞", "Most liked"],
     sortViews: ["最多浏览", "Most viewed"],
     working: ["正在导入宠物…", "Importing pet…"], decode: ["正在验证宠物图像…", "Checking the pet image…"],
     done: ["宠物已导入。", "Pet imported."], collected: ["已加入本地库，当前宠物未改变。", "Added to your library. Your desktop pet is unchanged."],
     noDescription: ["暂无简介", "No description"],
+    statDownloads: ["下载", "Downloads"], statZip: ["ZIP 下载", "ZIP downloads"],
+    statLikes: ["点赞", "Likes"], statViews: ["浏览", "Views"],
     staleLibrary: ["已导入，但未能刷新本地库。", "Imported, but the library could not be refreshed."],
     failed: ["导入失败。", "Import failed."], badZip: ["请选择非空且不超过 8 MiB 的 ZIP 文件。", "Choose a non-empty ZIP of up to 8 MiB."],
     badImage: ["无法解码宠物图像。", "The pet image could not be decoded."],
@@ -44,51 +45,47 @@
   };
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const maxZip = 8 * 1024 * 1024;
-  // Both sites rank their own catalog: Petdex names an order, Codex names a counter. The value
-  // crosses the bridge unchanged and each site only accepts its own, so the page never offers a
-  // rank the host would reject. The empty value is the site's own order, which is the default.
+  // Each site names its own rank, so a value crosses the bridge unchanged and no site is offered a
+  // rank it does not publish. The empty value is that site's own order.
   const sortOptions = {
-    petdex: ["", "recent", "popular", "installed"],
-    codex: ["", "created_at", "downloads", "likes", "views"],
-  };
-  const sortLabels = {
-    "": "sortDefault", recent: "sortRecent", popular: "sortPopular", installed: "sortInstalled",
-    created_at: "sortCreated", downloads: "sortDownloads", likes: "sortLikes", views: "sortViews",
+    petdex: [["", "sortDefault"], ["recent", "sortRecent"], ["popular", "sortLikes"], ["installed", "sortInstalled"]],
+    codex: [["", "sortDefault"], ["created_at", "sortCreated"], ["likes", "sortLikes"], ["views", "sortViews"]],
   };
 
   function mount({invoke, sourceLabel, choosePet, beginImport, endImport, reloadLibrary, removePet}) {
     let view = "library", snapshot = null, locked = true, localKey = null;
     let source = "petdex", query = "", page = 0, serial = 0, busyKey = null;
-    // Each site remembers its own order: switching back and forth never sends a rank to a site
-    // that does not have it.
+    // Each site remembers its own order, so switching back never sends a rank a site lacks.
     const chosen = {petdex: "", codex: ""};
     let catalog = {status: "idle", items: [], hasMore: false};
     let message = null;
+    // Two signatures keep a reopen, a refresh or a redraw from rebuilding what is already mounted.
+    let cardsKey = null, lockKey = null, mountKey = null;
     const gallery = window.PetGallery;
     gallery.configure({root: document.documentElement, row: 0, frames: 6});
     gallery.setImageSource(id => invoke("pet.image", {id}));
     gallery.setOpen(!document.hidden);
 
     function clearLocal() {
-      for (const canvas of $("localGrid").querySelectorAll("canvas")) gallery.forget(canvas);
-      $("localGrid").replaceChildren();
+      const grid = $("localGrid");
+      for (const canvas of grid.querySelectorAll("canvas")) gallery.forget(canvas);
+      grid.replaceChildren();
       localKey = null;
     }
 
     function renderLocal() {
       if (view !== "library" || document.hidden) return;
-      const pets = snapshot?.pets || [];
+      const grid = $("localGrid"), pets = snapshot?.pets || [];
       $("localCount").textContent = String(pets.length);
-      $("localEmpty").hidden = !!pets.length;
-      $("localEmpty").textContent = t(snapshot ? "localEmpty" : "noLibrary");
+      const empty = $("localEmpty");
+      empty.hidden = !!pets.length;
+      empty.textContent = t(snapshot ? "localEmpty" : "noLibrary");
       const key = JSON.stringify([document.documentElement.lang, pets]);
       if (key !== localKey) {
         clearLocal();
         localKey = key;
         for (const pet of pets) {
-          // The card keeps its own button, but it no longer owns its grid cell: a slot element is
-          // what the wall lays out, so a second control (the remove affordance) can sit beside the
-          // card without nesting one button inside another.
+          // The slot owns the grid cell, so the remove control can sit beside the card button.
           const slot = el("div", "localPetSlot");
           const card = el("button", "petCard");
           card.type = "button";
@@ -102,33 +99,53 @@
           if (pet.description) card.title = pet.description;
           card.onclick = () => void choosePet(pet.id);
           slot.append(card);
-          $("localGrid").append(slot);
+          grid.append(slot);
           if (!builtin) gallery.watch(thumb, pet.id);
         }
       }
-      // Only the cards carry state; the slots and any sibling control next to them are not pets.
-      for (const card of $("localGrid").querySelectorAll("button.petCard[data-id]")) {
+      // Only the cards carry state; slots and the controls beside them are not pets.
+      for (const card of grid.querySelectorAll("button.petCard[data-id]")) {
         const active = card.dataset.id === snapshot.active;
-        card.setAttribute("aria-pressed", String(active));
-        const label = card.querySelector(".useLabel");
-        if (label) label.textContent = t(active ? "active" : "use");
-        card.disabled = locked;
+        const pressed = String(active);
+        if (card.getAttribute("aria-pressed") !== pressed) card.setAttribute("aria-pressed", pressed);
+        const label = card.querySelector(".useLabel"), text = t(active ? "active" : "use");
+        if (label && label.textContent !== text) label.textContent = text;
+        if (card.disabled !== locked) card.disabled = locked;
       }
-      // The remove affordance is a separate script; it decorates exactly what is on screen now.
-      window.LocalRemove?.sync({grid: $("localGrid"), pets, locked, removePet});
+      window.LocalRemove?.sync({grid, pets, locked, removePet});
+    }
+
+    function syncSubmit() {
+      const button = $("importCode"), off = locked || !$("code").value.trim();
+      if (button.disabled !== off) button.disabled = off;
     }
 
     function locks() {
-      for (const id of ["zip", "source", "code"]) $(id).disabled = locked;
-      $("importCode").disabled = locked || !$("code").value.trim();
-      for (const button of $("catalogGrid").querySelectorAll("button[data-key]")) {
-        const joined = !!snapshot?.pets.some(pet => pet.id === button.dataset.libraryId);
-        const key = button.dataset.key;
-        button.disabled = locked || joined;
-        button.textContent = t(busyKey === key ? "adding" : joined ? "added" : "add");
-        button.setAttribute("aria-label", `${t(joined ? "added" : "add")}: ${button.dataset.name}`);
+      syncSubmit();
+      const joined = new Set((snapshot?.pets || []).map(pet => pet.id));
+      const buttons = [...$("catalogGrid").querySelectorAll("button[data-key]")];
+      // Every write below is a function of this signature, so a keystroke or a redraw of the same
+      // wall no longer touches each button again.
+      let signature = (locked ? "1" : "0") + document.documentElement.lang + busyKey + catalog.status;
+      for (const button of buttons)
+        if (joined.has(button.dataset.libraryId)) signature += "|" + button.dataset.key;
+      if (signature === lockKey) return;
+      lockKey = signature;
+      for (const id of ["zip", "source", "code"]) {
+        const node = $(id);
+        if (node.disabled !== locked) node.disabled = locked;
+      }
+      for (const button of buttons) {
+        const collected = joined.has(button.dataset.libraryId);
+        const off = locked || collected || catalog.status !== "ready";
+        if (button.disabled !== off) button.disabled = off;
+        const text = t(busyKey === button.dataset.key ? "adding" : collected ? "added" : "add");
+        if (button.textContent !== text) button.textContent = text;
+        const label = `${t(collected ? "added" : "add")}: ${button.dataset.name}`;
+        if (button.getAttribute("aria-label") !== label) button.setAttribute("aria-label", label);
         // The card itself also reflects the state, so the wall can dim what is already collected.
-        button.closest(".entry")?.setAttribute("data-added", String(joined));
+        const entry = button.closest(".entry");
+        if (entry && entry.dataset.added !== String(collected)) entry.dataset.added = String(collected);
       }
     }
 
@@ -145,7 +162,7 @@
     function show(next) {
       if (next === view) return;
       view = next;
-      for (const btn of all("[data-view]")) {
+      for (const btn of viewButtons) {
         const current = btn.dataset.view === view;
         $(btn.dataset.view).hidden = !current;
         if (current) btn.setAttribute("aria-current", "page");
@@ -156,7 +173,8 @@
       if (view === "community") void loadCatalog();
       else ++serial; // Invalidate even a failure from the panel just left.
     }
-    for (const btn of all("[data-view]")) btn.onclick = () => show(btn.dataset.view);
+    const viewButtons = all("[data-view]");
+    for (const btn of viewButtons) btn.onclick = () => show(btn.dataset.view);
     document.addEventListener("visibilitychange", () => {
       gallery.setOpen(!document.hidden && view === "library");
       if (document.hidden) clearLocal(); else renderLocal();
@@ -172,33 +190,96 @@
       if (/^data:image\/(?:png|webp|jpeg|gif);base64,/i.test(value)) return value;
       try {
         const u = new URL(value);
-        const allowed = ["petdex.dev", "assets.petdex.dev", "codex-pet.org", "assets.codex-pet.org"];
+        const allowed = ["petdex.dev", "assets.petdex.dev", "codex-pets.net"];
         if (u.protocol === "https:" && !u.username && !u.password && !u.port && allowed.includes(u.hostname)) return u.href;
       } catch { /* Missing or unsupported thumbnails use the monogram. */ }
       return "";
     }
 
-    // A community card is either one idle frame of an 8-column 192x208 atlas (both catalogs ship
-    // that layout) or a plain picture. Anything that is not shaped like an atlas is shown whole
-    // rather than as a random corner of itself.
+    // One field per count: icon path, label, and Petdex's own word for downloads. A count no card
+    // on this page publishes positively is noise (Petdex has no views, Codex reports every download
+    // as zero), and a card whose counts are all zero or missing carries no row.
+    const statFields = {
+      downloads: ["M12 4v10.2m0 0 3.6-3.6M12 14.2 8.4 10.6M5 19.5h14", "statDownloads", "statZip"],
+      likes: ["M12 20 4.8 12.8a4.7 4.7 0 0 1 6.6-6.7l.6.6.6-.6a4.7 4.7 0 0 1 6.6 6.7Z", "statLikes"],
+      views: ["M2.5 12S6 6.5 12 6.5 21.5 12 21.5 12 18 17.5 12 17.5 2.5 12 2.5 12Zm9.5-2.7a2.7 2.7 0 1 0 0 5.4 2.7 2.7 0 0 0 0-5.4Z", "statViews"],
+    };
+    const statNames = Object.keys(statFields);
+    const countOf = value => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+    // Icons are local paths, never a fetch, so the page's CSP stays untouched: each one is built
+    // once and cloned onto every card that shows it.
+    const statIcons = Object.fromEntries(statNames.map(name => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("class", "statIcon");
+      svg.setAttribute("aria-hidden", "true");
+      svg.innerHTML = `<path d="${statFields[name][0]}"/>`;
+      return [name, svg];
+    }));
+    // The line shows the short form (12M) and the exact count is the title and accessible name.
+    function compact(value) {
+      if (value < 1000) return String(value);
+      const [unit, scale] = value < 999500 ? ["k", 1e3] : value < 999500000 ? ["M", 1e6] : ["G", 1e9];
+      const scaled = value / scale;
+      return (scaled >= 10 ? Math.round(scaled) : Math.round(scaled * 10) / 10) + unit;
+    }
+    // One formatter for every count: both languages group integers in threes.
+    const numberFormat = new Intl.NumberFormat();
+    // One row per card, one slot per count the page publishes; data-count lets the CSS tighten a
+    // three-count line before it can crowd the card. No number here is ever clipped or wrapped.
+    function statRow(stats, origin, fields) {
+      const shown = fields.map(name => [name, countOf(stats?.[name])]).filter(([, value]) => value !== null);
+      if (!shown.some(([, value]) => value > 0)) return null;
+      const row = el("div", "stats");
+      row.dataset.count = String(shown.length);
+      for (const [name, value] of shown) {
+        const [, key, petdexKey] = statFields[name];
+        const label = `${t((origin === "petdex" && petdexKey) || key)}: ${numberFormat.format(value)}`;
+        const cell = el("span", "stat");
+        cell.dataset.stat = name;
+        cell.setAttribute("role", "img");
+        cell.setAttribute("aria-label", label);
+        cell.title = label;
+        cell.append(statIcons[name].cloneNode(true), el("span", "statValue", compact(value)));
+        row.append(cell);
+      }
+      return row;
+    }
+    // Frame sheets come in exactly three shapes: Petdex's six-frame preview strip and the 8-column
+    // atlases Codex ships. Anything else — a 2 × 2 poster included — is one picture, shown whole.
+    // The shape is measured, never guessed from the source: 600% for six frames, 800% for eight.
+    const sheetWidths = {"1152x208": 600, "1536x1872": 800, "1536x2288": 800};
+    function fitSheet(img) {
+      const width = sheetWidths[img.naturalWidth + "x" + img.naturalHeight];
+      img.classList.add(width ? "sheet" : "flat");
+      if (width) img.style.width = width + "%";
+    }
+    // One picture per card, filled by the box itself: the frame is positioned over the monogram
+    // cell, so a sheet can never be laid out beside the fallback letter and pushed under the
+    // card's crop. The letter is only written when every candidate has failed, so a loading or a
+    // transparent picture never shows it through. Petdex publishes a light six-frame preview and
+    // its full atlas is only requested when that fails; Codex ships a single 192 × 208 poster and,
+    // sometimes, a safety picture behind it.
     function portrait(item) {
-      const tile = el("span", "portrait", Array.from(item.name)[0] || "π");
+      const tile = el("span", "portrait"), mono = el("span", "mono"), img = el("img");
       tile.setAttribute("aria-hidden", "true");
-      const url = safeImage(item.image);
-      if (!url) return tile;
-      const img = el("img");
+      tile.append(mono, img);
+      const fail = () => {
+        mono.textContent = Array.from(item.name)[0] || "π";
+        tile.classList.add("failed");
+      };
+      const urls = [item.preview, item.image, item.fallbackImage].map(safeImage)
+        .filter((url, index, list) => url && list.indexOf(url) === index);
+      // Each candidate is requested once and the index only moves forward, so a broken source can
+      // never turn into a retry loop.
+      let index = 0;
       img.alt = ""; img.loading = "lazy"; img.decoding = "async";
       img.onerror = () => {
-        img.remove();
-        tile.textContent = Array.from(item.name)[0] || "π";
+        if (++index < urls.length) img.src = urls[index];
+        else { img.remove(); fail(); }
       };
-      img.onload = () => {
-        const frame = img.naturalWidth / 8;
-        const rows = frame ? img.naturalHeight / (frame * 208 / 192) : 0;
-        if (frame < 32 || Math.abs(rows - Math.round(rows)) > 0.02) img.classList.add("flat");
-      };
-      img.src = url;
-      tile.append(img);
+      img.onload = () => fitSheet(img);
+      if (urls.length) img.src = urls[0]; else { img.remove(); fail(); }
       return tile;
     }
 
@@ -207,16 +288,15 @@
     }
 
     // One native select beside the section title, rebuilt only when the site or the language
-    // changes: it costs no extra row, keeps keyboard and screen-reader behaviour from the platform,
-    // and every option's value is exactly the rank the host accepts for that site.
+    // changes: it costs no extra row and keeps the platform's own keyboard behaviour.
     function renderSorts() {
       const bar = $("sortBar");
       bar.setAttribute("aria-label", t("sortBy"));
       const key = source + "|" + document.documentElement.lang;
       if (bar.dataset.key !== key) {
         bar.replaceChildren();
-        for (const value of sortOptions[source]) {
-          const option = el("option", "", t(sortLabels[value]));
+        for (const [value, label] of sortOptions[source]) {
+          const option = el("option", "", t(label));
           option.value = value;
           bar.append(option);
         }
@@ -225,37 +305,24 @@
       if (bar.value !== chosen[source]) bar.value = chosen[source];
     }
 
-    // A rank change is a new first page of that site's globally ordered catalog. The running
-    // request is invalidated by the serial bump inside loadCatalog, so a slower earlier page can
-    // never overwrite the page the control is actually showing.
-    function chooseSort(value) {
-      if (!sortOptions[source].includes(value) || chosen[source] === value) return;
-      chosen[source] = value;
+    // A rank change is a new first page of that site's globally ordered catalog. The serial bump
+    // inside loadCatalog invalidates the running request, so a slower earlier page can never
+    // overwrite the page the control is showing.
+    function chooseSort(next) {
+      if (chosen[source] === next || !sortOptions[source].some(([value]) => value === next)) return;
+      chosen[source] = next;
       page = 0;
       void loadCatalog();
     }
     $("sortBar").onchange = () => chooseSort($("sortBar").value);
 
-    function renderCatalog() {
-      const {status, items, hasMore} = catalog;
-      const list = $("catalogGrid"), out = $("catalogStatus");
+    function buildCards(items) {
+      const list = $("catalogGrid"), origin = source;
       list.replaceChildren();
-      list.setAttribute("aria-busy", String(status === "loading"));
-      out.dataset.state = status;
-      out.textContent = status === "loading" ? t("loading") : status === "error" ? t("catalogError")
-        : status === "ready" && !items.length ? t("empty") : "";
-      $("retryCatalog").hidden = status !== "error";
-      $("pager").hidden = status !== "ready" || (!items.length && page === 0 && !hasMore);
-      $("prev").disabled = page === 0 || status !== "ready";
-      $("next").disabled = !hasMore || status !== "ready";
-      $("pageNumber").textContent = pageLabel();
-      for (const btn of all("[data-source]")) btn.setAttribute("aria-pressed", String(btn.dataset.source === source));
-      renderSorts();
-
+      const fields = statNames.filter(name => items.some(item => countOf(item.stats?.[name]) > 0));
       // One card per pet, first slug wins: a duplicated row in a page never becomes a second card.
       const shown = new Set();
       for (const item of items) {
-        const origin = source;
         const key = origin + ":" + item.slug;
         if (shown.has(key)) continue;
         shown.add(key);
@@ -268,20 +335,53 @@
           body.append(el("p", "", item.description));
           card.title = item.description;
         } else {
-          // Both catalogs can omit the blurb; say so instead of inventing one.
           body.append(el("p", "placeholder", t("noDescription")));
         }
+        const stats = statRow(item.stats, origin, fields);
+        if (stats) body.append(stats);
         const btn = el("button", "join");
         btn.type = "button";
-        btn.dataset.key = key;
-        btn.dataset.name = item.name;
-        btn.dataset.libraryId = item.libraryId;
+        Object.assign(btn.dataset, {key, name: item.name, libraryId: item.libraryId});
         // Quick add: the pet lands in the local library while the desktop companion stays as it is.
         btn.onclick = () => void runImport(
           () => ({kind: "code", source: origin, code: item.slug, community: true}), key);
         body.append(btn);
         card.append(portrait(item), body);
         list.append(card);
+      }
+      // New buttons have never carried a lock or a join state.
+      lockKey = null;
+    }
+
+    function renderCatalog() {
+      const {status, items, hasMore} = catalog;
+      const list = $("catalogGrid"), out = $("catalogStatus");
+      list.setAttribute("aria-busy", String(status === "loading"));
+      out.dataset.state = status;
+      out.textContent = status === "loading" ? t("loading") : status === "error" ? t("catalogError")
+        : status === "ready" && !items.length ? t("empty") : "";
+      $("retryCatalog").hidden = status !== "error";
+      $("pager").hidden = status !== "ready" || (!items.length && page === 0 && !hasMore);
+      $("prev").disabled = page === 0 || status !== "ready";
+      $("next").disabled = !hasMore || status !== "ready";
+      $("pageNumber").textContent = pageLabel();
+      for (const btn of all("[data-source]")) btn.setAttribute("aria-pressed", String(btn.dataset.source === source));
+      renderSorts();
+      // A refresh of the request already on screen may keep its cards; a new source, query, page
+      // or order clears the wall at once, so no stale card can be read or clicked while it loads.
+      const requestKey = source + "|" + query + "|" + page + "|" + chosen[source];
+      const signature = status + "|" + requestKey + "|" + document.documentElement.lang +
+        "|" + JSON.stringify(items);
+      if (status === "loading") {
+        if (requestKey !== mountKey) {
+          mountKey = requestKey;
+          cardsKey = lockKey = null;
+          list.replaceChildren();
+        }
+      } else if (signature !== cardsKey) {
+        mountKey = requestKey;
+        cardsKey = signature;
+        buildCards(status === "ready" ? items : []);
       }
       locks();
     }
@@ -308,7 +408,6 @@
       // A page turn starts at the first card, not halfway down the previous wall.
       if (scroll && view === "community" && $("catalogGrid").childElementCount)
         $("catalogGrid").scrollIntoView({block: "start"});
-
     }
     for (const btn of all("[data-source]")) btn.onclick = () => {
       if (source === btn.dataset.source) return;
@@ -385,7 +484,7 @@
       }
     }
 
-    $("code").oninput = locks;
+    $("code").oninput = syncSubmit;
     $("codeForm").onsubmit = async event => {
       event.preventDefault();
       const code = $("code").value.trim(), origin = $("source").value;

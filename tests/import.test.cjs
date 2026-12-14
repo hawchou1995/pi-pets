@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const zlib = require("node:zlib");
 const test = require("node:test");
-const { fromCode, fromZip, parseCode } = require("../package/lib/import.cjs");
+const { fromCode, fromZip, parseCode, petIdentity } = require("../package/lib/import.cjs");
 const { crc32 } = require("../package/lib/zip.cjs");
 const { MAX_DESCRIPTION } = require("../package/lib/atlas.cjs");
 
@@ -103,21 +103,122 @@ const webp = makeWebp();
 function manifest(name, sprite = "spritesheet.webp") {
   return Buffer.from(JSON.stringify({ id: "pet", displayName: name, spritesheetPath: sprite }));
 }
+// codex-pets.net ships the whole package as a ZIP whose manifest id may differ from the site id.
+function codexZip({ id = "site-id-mismatch", name = "Guga", description, sprite = webp, spritePath = "spritesheet.webp", extraManifest = {} } = {}) {
+  const petJson = Buffer.from(
+    JSON.stringify({
+      id,
+      displayName: name,
+      ...(description ? { description } : {}),
+      spritesheetPath: spritePath,
+      ...extraManifest,
+    }),
+  );
+  return makeZip([
+    { name: "pet.json", bytes: petJson },
+    { name: spritePath, bytes: sprite },
+  ]);
+}
 
-test("parseCode recognizes bare source codes, official detail URLs, and install commands", () => {
+test("parseCode recognizes bare source codes, official links, and install commands", () => {
   assert.deepEqual(parseCode("boba", "petdex"), { source: "petdex", code: "boba" });
   assert.deepEqual(parseCode("https://petdex.dev/pets/boba", "petdex"), { source: "petdex", code: "boba" });
   assert.deepEqual(parseCode("https://petdex.dev/api/install/boba", "petdex"), { source: "petdex", code: "boba" });
   assert.deepEqual(parseCode("npx petdex install boba"), { source: "petdex", code: "boba" });
-  assert.deepEqual(parseCode("https://codex-pet.org/zh/pets/ikkun/"), { source: "codex", code: "ikkun" });
-  assert.deepEqual(parseCode("$ npx codex-pet-installer add ikkun"), { source: "codex", code: "ikkun" });
-  assert.deepEqual(parseCode("npx codex-pets add ikkun"), { source: "codex", code: "ikkun" });
-  assert.throws(() => parseCode("boba"), /requires source/);
-  assert.throws(() => parseCode("https://evil.example/pets/boba", "petdex"), /official/);
+  for (const link of [
+    "https://codex-pets.net/#/pets/guga",
+    "https://codex-pets.net/share/guga",
+    "https://codex-pets.net/share/guga/",
+    "https://codex-pets.net/api/pets/guga",
+    "https://codex-pets.net/api/pets/guga/download",
+    "https://codex-pets.net/api/pets/guga/download/",
+    "https://codex-pets.net/api/pets/guga/download?v=1777721201758",
+    "https://codex-pets.net/#/pets/guga?utm_source=share",
+  ]) {
+    assert.deepEqual(parseCode(link), { source: "codex", code: "guga" });
+  }
+  assert.deepEqual(parseCode("$ npx codex-pets add guga"), { source: "codex", code: "guga" });
+  assert.deepEqual(parseCode("npx codex-pet-installer add guga"), { source: "codex", code: "guga" });
+  assert.deepEqual(parseCode("npx codex-pets add si-gemini-v2-origin"), { source: "codex", code: "si-gemini-v2-origin" });
   assert.deepEqual(parseCode("boba", "codex"), { source: "codex", code: "boba" });
   assert.deepEqual(parseCode("https://petdex.dev/pets/boba", "codex"), { source: "petdex", code: "boba" });
   assert.deepEqual(parseCode("npx codex-pet-installer add ikkun", "petdex"), { source: "codex", code: "ikkun" });
+  assert.throws(() => parseCode("boba"), /requires source/);
+  assert.throws(() => parseCode("https://evil.example/pets/boba", "petdex"), /official/);
   assert.throws(() => parseCode("npx petdex install ../boba", "petdex"), /invalid|enter/);
+  // The retired site and every look-alike host are refused before any transport call.
+  assert.throws(() => parseCode("https://codex-pet.org/zh/pets/ikkun/"), /retired/);
+  assert.throws(() => parseCode("https://assets.codex-pet.org/pets/ikkun"), /retired/);
+  assert.throws(() => parseCode("http://codex-pets.net/share/guga"), /HTTPS/);
+  assert.throws(() => parseCode("https://codex-pets.net:8443/share/guga"), /HTTPS/);
+  assert.throws(() => parseCode("https://user:pass@codex-pets.net/share/guga"), /HTTPS/);
+  assert.throws(() => parseCode("https://codex-pets.net.evil.example/share/guga"), /official/);
+  assert.throws(() => parseCode("https://codex-pets.net/share/..%2F..%2Fetc"), /invalid/);
+  assert.throws(() => parseCode("https://codex-pets.net/api/pets/guga/files/pet.json"), /unsupported/);
+  assert.throws(() => parseCode("https://codex-pets.net/share/guga/extra"), /unsupported/);
+  // /share/<id>/download and a hash route on a non-root path would name two different pets.
+  assert.throws(() => parseCode("https://codex-pets.net/share/guga/download"), /unsupported/);
+  assert.throws(() => parseCode("https://codex-pets.net/share/guga#/pets/other"), /unsupported/);
+  assert.throws(() => parseCode("https://codex-pets.net/api/pets/guga/download#/pets/other"), /unsupported/);
+  assert.throws(() => parseCode("https://codex-pets.net/#/pets/guga/extra"), /unsupported/);
+  // There is no /pets/<id> page on the new site; the share and hash routes are the public ones.
+  assert.throws(() => parseCode("https://codex-pets.net/pets/guga"), /unsupported/);
+  assert.throws(() => parseCode("https://codex-pets.net/api/pets/"), /unsupported/);
+});
+// codex-pets.net accepts /^[a-z0-9]+(?:-[a-z0-9]+)*$/ and sets no length limit of its own; the only
+// local ceiling is the 4096-character IPC code field. A long legal id stays whole everywhere.
+const LONG_CODEX_ID = "guga-" + "a".repeat(75); // 80 characters, valid upstream shape
+
+test("Codex ids follow the upstream route shape and keep their full length", async () => {
+  assert.equal(LONG_CODEX_ID.length, 80);
+  assert.deepEqual(parseCode(LONG_CODEX_ID, "codex"), { source: "codex", code: LONG_CODEX_ID });
+  assert.deepEqual(parseCode(`npx codex-pets add ${LONG_CODEX_ID}`), { source: "codex", code: LONG_CODEX_ID });
+  assert.deepEqual(parseCode(`npx codex-pet-installer add ${LONG_CODEX_ID}`), { source: "codex", code: LONG_CODEX_ID });
+  for (const link of [
+    `https://codex-pets.net/share/${LONG_CODEX_ID}`,
+    `https://codex-pets.net/api/pets/${LONG_CODEX_ID}`,
+    `https://codex-pets.net/api/pets/${LONG_CODEX_ID}/download?v=1777721201758`,
+    `https://codex-pets.net/#/pets/${LONG_CODEX_ID}`,
+  ]) {
+    assert.deepEqual(parseCode(link), { source: "codex", code: LONG_CODEX_ID });
+  }
+  // Typed case is normalised and the whole id reaches the wire request, never a shortened prefix.
+  const seen = [];
+  const pet = await fromCode(LONG_CODEX_ID.toUpperCase(), "codex", async (url) => {
+    seen.push(url);
+    return codexZip({ name: "Guga" });
+  });
+  assert.deepEqual(seen, [`https://codex-pets.net/api/pets/${LONG_CODEX_ID}/download`]);
+  assert.equal(pet.id, petIdentity("codex", LONG_CODEX_ID));
+  assert.equal(pet.id, `codex-pets.net:${LONG_CODEX_ID}`);
+
+  // Upstream structure: single dashes between non-empty groups, never doubled or at either end.
+  for (const bad of ["guga--v2", "guga-", "guga--", "-guga"]) {
+    assert.throws(() => parseCode(bad, "codex"), /invalid codex pet code/);
+    assert.throws(() => parseCode(`https://codex-pets.net/share/${bad}`), /invalid codex pet code/);
+    assert.throws(() => parseCode(`https://codex-pets.net/api/pets/${bad}/download`), /invalid codex pet code/);
+  }
+  for (const bad of ["guga--v2", "guga-", "guga--"]) {
+    assert.throws(() => parseCode(`npx codex-pets add ${bad}`), /invalid codex pet code/);
+  }
+  // A leading dash cannot start an install command, so the text is refused as a code, not a command.
+  assert.throws(() => parseCode("npx codex-pets add -guga"), /requires source|invalid/);
+  // 4096 characters is the local ceiling; one more is refused before any request is built.
+  const maxId = "a".repeat(4096);
+  assert.deepEqual(parseCode(maxId, "codex"), { source: "codex", code: maxId });
+  assert.throws(() => parseCode("a".repeat(4097), "codex"), /invalid codex pet code/);
+  assert.throws(() => parseCode(`https://codex-pets.net/share/${"a".repeat(4097)}`), /invalid codex pet code/);
+  // Unsafe path segments stay refused.
+  assert.throws(() => parseCode("https://codex-pets.net/share/..%2F..%2Fetc"), /invalid codex pet code/);
+
+  // Petdex keeps its own 64-character cap; its slug shape allows consecutive interior hyphens, which
+  // only Codex rejects, so nothing above loosened either rule.
+  const dexMax = "a".repeat(64);
+  assert.deepEqual(parseCode(dexMax, "petdex"), { source: "petdex", code: dexMax });
+  assert.deepEqual(parseCode(`npx petdex install ${dexMax}`), { source: "petdex", code: dexMax });
+  assert.throws(() => parseCode("a".repeat(65), "petdex"), /invalid petdex pet code/);
+  assert.deepEqual(parseCode("boba--v2", "petdex"), { source: "petdex", code: "boba--v2" });
+  assert.throws(() => parseCode(`https://petdex.dev/pets/${"a".repeat(65)}`), /invalid petdex pet code/);
 });
 
 test("fromCode follows Petdex public installer URLs without executing its script", async () => {
@@ -153,17 +254,50 @@ test("fromCode enforces transport-provided response caps", async () => {
 });
 
 
-test("fromCode follows Codex API and namespaces same-named pets by source", async () => {
-  const responses = new Map([
-    ["https://codex-pet.org/api/pets/ikkun", Buffer.from(JSON.stringify({ pet: { slug: "ikkun", name: "Ikkun" } }))],
-    ["https://codex-pet.org/api/pets/ikkun/files/pet.json", manifest("Ikkun")],
-    ["https://codex-pet.org/api/pets/ikkun/files/spritesheet.webp", webp],
-  ]);
-  const result = await fromCode("https://codex-pet.org/zh/pets/ikkun/", undefined, async (url) => responses.get(url));
-  assert.deepEqual({ id: result.id, name: result.name, mime: result.mime, bytes: result.bytes }, {
-    id: "codex:ikkun", name: "Ikkun", mime: "image/webp", bytes: webp,
+test("fromCode follows the codex-pets.net ZIP download and binds identity to the requested site id", async () => {
+  const calls = [];
+  const archive = codexZip({ id: "manifest-only-id", name: "Guga", description: "Sleepy guga." });
+  const transport = async (url, maxBytes) => {
+    calls.push({ url, maxBytes });
+    assert.equal(url, "https://codex-pets.net/api/pets/guga/download");
+    return archive;
+  };
+  const viaLink = await fromCode("https://codex-pets.net/#/pets/guga", undefined, transport);
+  assert.deepEqual(
+    { id: viaLink.id, name: viaLink.name, mime: viaLink.mime, source: viaLink.source, description: viaLink.description },
+    { id: "codex-pets.net:guga", name: "Guga", mime: "image/webp", source: "codex", description: "Sleepy guga." },
+  );
+  assert.deepEqual(viaLink.bytes, webp);
+  assert.deepEqual(calls.map((call) => call.maxBytes), [8 * 1024 * 1024]);
+  assert.notEqual(viaLink.id, "codex:guga");
+  assert.notEqual(viaLink.id, "petdex:guga");
+
+  // The share link, a download link carrying a cache-busting query and the official command all
+  // resolve to the same stable identity, and the wire request is always rebuilt from the id alone.
+  for (const input of [
+    "https://codex-pets.net/share/guga",
+    "https://codex-pets.net/api/pets/guga/download?v=1777721201758",
+    "npx codex-pets add guga",
+  ]) {
+    assert.equal((await fromCode(input, undefined, transport)).id, viaLink.id);
+  }
+  assert.deepEqual(calls.map((call) => call.url), Array(4).fill("https://codex-pets.net/api/pets/guga/download"));
+});
+
+test("Petdex and codex-pets.net keep same-named pets apart", async () => {
+  const script = Buffer.from([
+    "https://assets.petdex.dev/curated/guga/petjson.json",
+    "https://assets.petdex.dev/curated/guga/sprite.webp",
+  ].join("\n"));
+  const petdex = await fromCode("guga", "petdex", async (url) => {
+    if (url === "https://petdex.dev/api/install/guga") return script;
+    if (url.endsWith(".json")) return manifest("Guga");
+    return webp;
   });
-  assert.notEqual(result.id, "petdex:ikkun");
+  const codex = await fromCode("guga", "codex", async () => codexZip({ name: "Guga" }));
+  assert.equal(petdex.id, "petdex:guga");
+  assert.equal(codex.id, "codex-pets.net:guga");
+  assert.notEqual(petdex.id, codex.id);
 });
 
 test("fromZip accepts stored and deflated nested packages and isolates identity by archive hash", () => {
@@ -291,14 +425,66 @@ test("code imports carry their source and a sanitized manifest description", asy
   assert.equal(petdex.source, "petdex");
   assert.equal(petdex.description, "Petdex description");
 
-  const codex = await fromCode("ikkun", "codex", async (url) => {
-    if (url === "https://codex-pet.org/api/pets/ikkun") {
-      return Buffer.from(JSON.stringify({ pet: { slug: "ikkun", name: "Ikkun" } }));
-    }
-    if (url.endsWith("/pet.json")) return manifestWith({ summary: "Codex summary" }, "Ikkun");
-    return webp;
-  });
-  assert.equal(codex.id, "codex:ikkun");
+  const codex = await fromCode("ikkun", "codex", async () => codexZip({
+    id: "site-ikkun-id",
+    name: "Ikkun",
+    extraManifest: { summary: "Codex summary" },
+  }));
+  assert.equal(codex.id, "codex-pets.net:ikkun");
   assert.equal(codex.source, "codex");
   assert.equal(codex.description, "Codex summary");
+});
+
+test("petIdentity is the single identity input for imports and catalog tiles", () => {
+  assert.equal(petIdentity("petdex", "guga"), "petdex:guga");
+  assert.equal(petIdentity("codex", "guga"), "codex-pets.net:guga");
+  assert.equal(petIdentity("codex", " Guga "), "codex-pets.net:guga");
+  assert.notEqual(petIdentity("codex", "guga"), "codex:guga");
+  assert.throws(() => petIdentity("zip", "guga"), /source/);
+});
+
+test("codex-pets.net downloads are validated as archives before anything reaches the library", async () => {
+  const reject = (archive, pattern) =>
+    assert.rejects(() => fromCode("guga", "codex", async () => archive), pattern);
+  await reject(Buffer.alloc(8 * 1024 * 1024 + 1), /response exceeds/);
+  await reject(Buffer.from("not a zip"), /invalid ZIP/);
+  await reject(makeZip([{ name: "spritesheet.webp", bytes: webp }]), /exactly one pet.json/);
+  await reject(makeZip([
+    { name: "pet.json", bytes: manifest("Guga", "../spritesheet.webp") },
+    { name: "spritesheet.webp", bytes: webp },
+  ]), /unsafe|escapes/);
+  await reject(makeZip([
+    { name: "pet.json", bytes: manifest("Guga") },
+    { name: "art/spritesheet.webp", bytes: webp },
+  ]), /spritesheet not found/);
+  await reject(makeZip([
+    { name: "pet.json", bytes: manifest("Guga") },
+    { name: "spritesheet.webp", bytes: makeWebp(1536, 2080) },
+  ]), /canvas/);
+  await reject(makeZip([
+    { name: "pet.json", bytes: manifest("Guga") },
+    { name: "spritesheet.webp", bytes: webp, method: 12 },
+  ]), /compression method/);
+  await assert.rejects(
+    () => fromCode("guga", "codex", async () => { throw new Error("HTTP 500"); }),
+    /download failed for codex-pets\.net: HTTP 500/,
+  );
+  // The retired site never gets a request, so a stale link cannot write or read anything.
+  const seen = [];
+  await assert.rejects(
+    () => fromCode("https://codex-pet.org/zh/pets/ikkun/", undefined, async (url) => { seen.push(url); return webp; }),
+    /retired/,
+  );
+  assert.deepEqual(seen, []);
+});
+
+test("codex-pets.net packages may nest their spritesheet under their own folder", async () => {
+  const nested = await fromCode("si-gemini-v2-origin", "codex", async () => makeZip([
+    { name: "pack/", bytes: Buffer.alloc(0) },
+    { name: "pack/pet.json", bytes: manifest("Gemini Origin", "art/sheet.webp") },
+    { name: "pack/art/sheet.webp", bytes: webp },
+  ]));
+  assert.equal(nested.id, "codex-pets.net:si-gemini-v2-origin");
+  assert.equal(nested.name, "Gemini Origin");
+  assert.deepEqual(nested.bytes, webp);
 });

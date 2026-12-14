@@ -3,6 +3,7 @@ Optional environment: CHROME_PATH, PI_PET_PACKAGE. No host, network or user libr
 """
 import base64
 import os
+import re
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -40,11 +41,27 @@ HOST = """
             await new Promise(resolve => s.release = resolve);
             throw Error("stale failure");
           }
+          // A cover poster is one 192x208 picture, a double poster one 384x416 picture, and an
+          // atlas is eight columns of 192x208 frames: only the atlas is a frame grid.
+          const size = p.query === "poster" ? [192, 208] : p.query === "double" ? [384, 416]
+            : p.query === "atlas" ? [1536, 1872] : null;
+          let image = "data:image/png;base64,AAAA"; // broken on purpose: a monogram must appear
+          if (size) {
+            const canvas = document.createElement("canvas");
+            canvas.width = size[0]; canvas.height = size[1];
+            image = canvas.toDataURL("image/png");
+          }
           const item = {
             name: [p.source, p.query || "demo", p.page].join(" / "),
-            slug: "bird-" + p.page, author: "Demo author", image: "data:image/png;base64,AAAA",
+            slug: "bird-" + p.page, author: "Demo author", image,
             libraryId: p.source + ":bird-" + p.page,
-            description: p.query === "nodesc" ? "" : "<b>Demo</b>" + "x".repeat(240)
+            description: p.query === "nodesc" ? "" : "<b>Demo</b>" + "x".repeat(240),
+            // The catalog's own counters. codex-pets.net publishes a download count that is zero
+            // for every pet and Petdex publishes no view count at all: both have to disappear.
+            stats: p.query === "atlas"
+              ? {downloads: 0, likes: 21, views: 9}
+              : {downloads: 340, likes: 12, views: p.source === "codex" ? 75 : null},
+            preview: null, fallbackImage: null
           };
           const items = p.query === "empty" ? [] : p.query === "dupe" ? [item, {...item}] : [item];
           return {items, hasMore: p.page === 0 && p.query !== "empty"};
@@ -152,6 +169,25 @@ def run(page):
     expect(el(".join")).to_have_attribute("aria-label", "Add to library: petdex / demo / 0")
     expect(el("#pageNumber")).to_have_text("Page 1")
 
+    # A single cover poster is one picture and fills the card whole; a double-size 384x416 poster is
+    # one picture too (never a two-column sheet); an eight-column atlas of 192x208 frames is cropped
+    # to its first frame instead of being squeezed in as the whole sheet.
+    search("poster")
+    wait_js("(() => {const i = document.querySelector('.entry .portrait img');"
+            " return !!i && i.naturalWidth === 192 && i.classList.contains('flat');})()")
+    search("atlas")
+    wait_js("(() => {const i = document.querySelector('.entry .portrait img');"
+            " return !!i && i.naturalWidth === 1536 && !i.classList.contains('flat');})()")
+    assert page.evaluate("document.querySelector('.entry .portrait img').getBoundingClientRect().width") > \
+        page.evaluate("document.querySelector('.entry .portrait').getBoundingClientRect().width") * 4
+    search("double")
+    wait_js("(() => {const i = document.querySelector('.entry .portrait img');"
+            " const box = document.querySelector('.entry .portrait');"
+            " return !!i && i.naturalWidth === 384 && i.naturalHeight === 416"
+            " && i.classList.contains('flat') && !i.classList.contains('sheet')"
+            " && i.getBoundingClientRect().width <= box.getBoundingClientRect().width + 2;})()")
+    search("")
+
     # A source without a blurb says so in the page's own language; nothing is invented.
     search("nodesc")
     expect(el(".entry p")).to_have_text("No description")
@@ -243,6 +279,29 @@ def run(page):
     expect(el(".join")).to_have_text("加入本地库")
     search("dupe")
     expect(el(".entry")).to_have_count(1)  # a repeated row is one card, not two
+
+    # Counters come from the catalog's own numbers. A field no card on this page has a positive
+    # value for is absent for the whole page (Petdex publishes no view count at all, codex-pets.net
+    # publishes download counts that are zero everywhere); the rest carry the whole number in
+    # title/aria-label in the page's language, and the description keeps two lines so the counter
+    # row costs the line it replaced instead of pushing the button down.
+    el('[data-source="petdex"]').click()
+    search("")
+    expect(el(".entry h3")).to_have_text("petdex / demo / 0")
+    expect(el('.entry [data-stat="views"]')).to_have_count(0)
+    expect(el(".entry [data-stat]")).to_have_count(2)
+    labels = page.evaluate("""() => [...document.querySelectorAll('.entry [data-stat]')].map(n =>
+        [n.dataset.stat, n.innerText.trim(), n.getAttribute('title') || '', n.getAttribute('aria-label') || ''])""")
+    assert [row[0] for row in labels] == ["downloads", "likes"], labels
+    for key, text, title, aria in labels:
+        assert re.sub(r"\D", "", title or aria) == text.replace(",", ""), (key, text, title, aria)
+        assert ("下载" if key == "downloads" else "赞") in title + aria, (key, title, aria)
+    assert page.evaluate("getComputedStyle(document.querySelector('.entry p')).webkitLineClamp") == "2"
+    el('[data-source="codex"]').click()
+    search("atlas")
+    expect(el(".entry h3")).to_have_text("codex / atlas / 0")
+    expect(el('.entry [data-stat="downloads"]')).to_have_count(0)  # zero for every pet: no column
+    expect(el('.entry [data-stat="likes"]')).to_have_text("21")
     assert not page.evaluate("fixture.errors")
 
 

@@ -2,12 +2,17 @@
 import json
 import os
 from pathlib import Path
+import re
+import hashlib
 import subprocess
 import tempfile
 import time
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+# One verifiable sample per source; q=<slug> may not answer the whole catalog, so the sample is
+# checked against the real search response before it is imported.
+CANDIDATES = {"petdex": ("boba",), "codex": ("guga", "si-gemini-v2-origin")}
 
 def start(directory):
     child = subprocess.Popen(["node", str(ROOT / "tests/runtime_ipc.cjs"), directory],
@@ -32,6 +37,29 @@ def finish(child):
             child.kill()
             child.wait()
 
+def wait_job(child, token, status="decode"):
+    deadline = time.monotonic() + 65
+    job = call(child, "pet.job", token=token)
+    while job["status"] == "working" and time.monotonic() < deadline:
+        time.sleep(.2)
+        job = call(child, "pet.job", token=token)
+    assert job["status"] == status, job
+    return job
+
+def sample(listing, candidates):
+    """Return a card the live catalog published and the live search still answers."""
+    for slug in candidates:
+        for item in listing(slug, 0)["items"]:
+            if item["slug"] == slug:
+                return item
+    # Nothing named here came back, so take rows the browse page really returned and keep the first
+    # one the search can still find. The import below is never skipped.
+    for item in listing("", 0)["items"][:3]:
+        if any(p["slug"] == item["slug"] for p in listing(item["slug"], 0)["items"]):
+            print("INFO search missed", candidates, "using", item["slug"], flush=True)
+            return item
+    raise AssertionError("no searchable sample in the live catalog")
+
 def run():
     with tempfile.TemporaryDirectory(dir=os.environ["PI_SCRATCH_DIR"]) as data, sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.environ["CHROME_PATH"])
@@ -39,24 +67,18 @@ def run():
         child = start(data)
         try:
             call(child, "pet.choose", id="sprout")
-            imported = []
-            for source, slug in (("petdex", "boba"), ("codex", "ikkun")):
-                def listing(q, n):
+            imported, samples = [], {}
+            for source in ("petdex", "codex"):
+                def listing(q, n, source=source):
                     return call(child, "pet.catalog", source=source, query=q, page=n)
                 first, second = listing("", 0), listing("", 1)
                 assert first["hasMore"] and second["items"]
                 assert {p["slug"] for p in first["items"]}.isdisjoint(p["slug"] for p in second["items"])
-                results = listing(slug, 0)
-                item = next(p for p in results["items"] if p["slug"] == slug)
+                item = sample(listing, CANDIDATES[source])
+                slug = samples[source] = item["slug"]
                 token = call(child, "pet.import", kind="code", source=source, code=slug,
                              sidebar=True, community=True)["token"]
-                deadline = time.monotonic() + 65
-                while time.monotonic() < deadline:
-                    job = call(child, "pet.job", token=token)
-                    if job["status"] != "working":
-                        break
-                    time.sleep(.2)
-                assert job["status"] == "decode", job
+                job = wait_job(child, token)
                 assert (call(child, "pet.state").get("job") or {}).get("token") != token
                 url = call(child, "pet.preview", token=token)
                 dimensions = page.evaluate("""async src => {const i=new Image(); i.src=src;
@@ -67,10 +89,29 @@ def run():
                 assert job["status"] == "done", job
                 snap = call(child, "pet.settings")
                 assert snap["active"] == "sprout" and any(p["id"] == job["id"] for p in snap["pets"])
+                # The library id is the site identity's sha256, so a pet imported from the retired
+                # codex:<id> collection can never be mistaken for this one. Recomputed here from the
+                # documented identity string: two ids that merely agree with each other can both be
+                # wrong, so both are compared to the hash this test derives itself.
+                assert re.fullmatch(r"[0-9a-f]{64}", item["libraryId"]), item
+                prefix = "petdex" if source == "petdex" else "codex-pets.net"
+                expected_id = hashlib.sha256(f"{prefix}:{slug.strip().lower()}".encode("utf-8")).hexdigest()
+                assert item["libraryId"] == expected_id, (prefix, slug, item["libraryId"], expected_id)
+                assert job["id"] == expected_id, (prefix, slug, job["id"], expected_id)
                 print("PASS", source, slug, "two pages/search/import/no switch", dimensions, flush=True)
                 imported.append(job["id"])
-                assert item["libraryId"] == job["id"], "catalog identity must match the stored pet"
             chosen = job["id"]
+            # A pasted share link is a manual pick, unlike "join": it switches the desktop pet even
+            # though the same codex-pets.net pet is already in the library.
+            share = f"https://codex-pets.net/share/{samples['codex']}"
+            token = call(child, "pet.import", kind="code", source="codex", code=share)["token"]
+            wait_job(child, token)
+            call(child, "pet.finish", token=token, valid=True)
+            job = call(child, "pet.job", token=token)
+            assert job["status"] == "done", job
+            assert job["id"] == chosen, "a share link must resolve to the catalog's identity"
+            assert call(child, "pet.settings")["active"] == chosen, "a manual share import must switch"
+            print("PASS share link import switches", share, chosen, flush=True)
             call(child, "pet.choose", id=chosen)
         finally:
             finish(child)
