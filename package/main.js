@@ -3,6 +3,7 @@ const { openLibrary, petLibraryId } = require("./lib/library.cjs");
 const { fromCode, fromZip, petIdentity } = require("./lib/import.cjs");
 const { createCatalog } = require("./lib/catalog.cjs");
 const { startTasks } = require("./lib/tasks.cjs");
+const { createSessionCards } = require("./lib/session-cards.cjs");
 const { fetchBytes } = require("./lib/transport.cjs");
 const { DEFAULT_PET, fetchDefaultPet } = require("./lib/default-pet.cjs");
 const { randomUUID } = require("node:crypto");
@@ -17,6 +18,7 @@ let library,
   job,
   task,
   pending,
+  cards,
   generation = 0;
 let attached, visible, openRequest, handledRequest, panelSeen, opening, defaultStatus;
 let catalog, sidebarJob, communityJob, decodeTimer;
@@ -151,12 +153,15 @@ async function onLoad() {
   panelSeen = 0;
   opening = null;
   defaultStatus = null;
+  cards = createSessionCards(pi);
+  await cards.ready();
   stop = await startTasks(
     pi,
     (value, kind) => {
       task = { ...value, kind, at: Date.now() };
     },
     applyDelegation,
+    { cards },
   );
   await pi.commands.register({
     id: NAME,
@@ -182,6 +187,7 @@ async function onUnload() {
     catalog = null;
     stop = null;
     library = null;
+    cards = null;
     pending = null;
     job = null;
     opening = null;
@@ -195,6 +201,10 @@ async function onPanelInvoke(channel, p = {}) {
   switch (channel) {
     // Read-only view of the shared library, so the sidebar settings page never mutates state by
     // merely opening: imports and writes stay on the existing channels below.
+    case "pet.newTask":
+      return cards.newTask();
+    case "pet.openSettings":
+      return cards.openSettings();
     case "pet.settings":
       return library.snapshot();
     // The settings page's own entry to the desktop pet: show the pet, never the book. It carries no
@@ -213,7 +223,8 @@ async function onPanelInvoke(channel, p = {}) {
       const openBook = openRequest > handledRequest;
       handledRequest = openRequest;
       attached = true;
-      return { openBook, openRequest };
+      await cards.ready();
+      return { openBook, openRequest, sessionCards: cards.snapshot() };
     }
     // Visibility edges only: the poll below carries no visibility, so a window that is minimized
     // (and therefore still polling from a throttled timer) stops counting as a running pet.
@@ -236,10 +247,12 @@ async function onPanelInvoke(channel, p = {}) {
     case "pet.job":
       if (!job || p.token !== job.token) throw Error("Expired import token");
       return { ...job };
-    case "pet.state":
+    case "pet.state": {
       // The widget's 450 ms poll is the only presence signal the host offers.
       panelSeen = Date.now();
-      return { ...library.snapshot(), task, delegation, job: sidebarJob ? null : job, openRequest, defaultStatus: library.needsDefault() ? defaultStatus : null };
+      await cards.ready();
+      return { ...library.snapshot(), task, delegation, job: sidebarJob ? null : job, openRequest, defaultStatus: library.needsDefault() ? defaultStatus : null, sessionCards: cards.snapshot(), sessionActions: cards.actions(), navigation: cards.navigation() };
+    }
     case "pet.choose":
       library.choose(p.id);
       return true;
@@ -330,6 +343,16 @@ async function onPanelInvoke(channel, p = {}) {
         });
       return { token };
     }
+    // Session cards: every channel validates the card first and answers { ok } instead of throwing,
+    // so the widget can keep a draft on failure and never acts on a session it does not show.
+    case "pet.dismissSession":
+      return cards.dismiss(p.sessionId, p.turnId);
+    case "pet.openSession":
+      return cards.open(p.sessionId);
+    case "pet.replySession":
+      return cards.reply(p.sessionId, p.text);
+    case "pet.stopSession":
+      return cards.stop(p.sessionId, p.turnId);
     default:
       throw Error("Unsupported operation");
   }

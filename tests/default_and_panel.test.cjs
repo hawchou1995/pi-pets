@@ -83,19 +83,19 @@ test("startup leaves widget quiet, one request opens one window and a new window
     await assert.rejects(() => onPanelInvoke("pet.size", {}), /between 60 and 150/);
     assert.equal((await onPanelInvoke("pet.state")).size, 125);
     assert.equal(openLibrary(root).snapshot().size, 125);
-    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:0});
+    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:0,sessionCards:[]});
     await run();
     assert.equal((await onPanelInvoke("pet.state")).openRequest,1);
     // The widget was already attached, so the command reached it through its poll: the attach of
     // that same window - a reconnect - never replays the request as a fresh book.
-    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:1});
+    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:1,sessionCards:[]});
     // The command reached the running widget instead of asking the host for the window again.
     assert.equal(opened.length, 1);
     // A pet that is gone is restored by the next command, and that new window opens its book once.
     assert.equal(await onPanelInvoke("pet.detach"), true);
     await run();
-    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:true,openRequest:2});
-    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:2});
+    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:true,openRequest:2,sessionCards:[]});
+    assert.deepEqual(await onPanelInvoke("pet.attach"), {openBook:false,openRequest:2,sessionCards:[]});
     assert.equal(opened.length, 2);
   } finally {
     await onUnload();

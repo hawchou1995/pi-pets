@@ -1,9 +1,12 @@
 'use strict';
 
 const { createDelegations, DELEGATION_TOOLS } = require('./delegations.cjs');
+const { createTodoProgress, TODO_LOOKBACK_PAGES } = require('./todo-progress.cjs');
+const { createSessionCards } = require('./session-cards.cjs');
 
 const VALID_STATES = new Set(['idle', 'running', 'waiting', 'review', 'failed']);
 const POLL_MS = 1200;
+const DELEGATION_NOTICE_MS = 8000;
 const MESSAGE_LIMIT = 80;
 const CONTENT_LIMIT = 1200;
 const MAX_CURSOR_PAGES_PER_POLL = 4;
@@ -56,6 +59,13 @@ function hasTranscriptPermission(pi) {
   }
 }
 
+function isPermissionDenied(error) {
+  if (!error || typeof error !== 'object') return false;
+  return error.code === 'PERMISSION_DENIED' || error.errorCode === 'PERMISSION_DENIED' ||
+    error.code === 'FORBIDDEN' || error.code === 'PLUGIN_PERMISSION_DENIED' ||
+    error.errorCode === 'FORBIDDEN' || error.errorCode === 'PLUGIN_PERMISSION_DENIED';
+}
+
 function listItems(result) {
   return Array.isArray(result?.items) ? result.items : [];
 }
@@ -69,6 +79,16 @@ function mergeById(newer, older) {
     merged.push(message);
   }
   return merged;
+}
+
+function hasDelegationReceipt(message) {
+  const tool = toolInfo(message);
+  const sources = [tool?.result?.details, tool?.details, message?.toolResult?.details];
+  for (const details of sources) {
+    if (details && typeof details === 'object' && !Array.isArray(details) &&
+        typeof details.delegationId === 'string' && details.delegationId.trim()) return true;
+  }
+  return false;
 }
 
 function toolInfo(message) {
@@ -114,7 +134,9 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
   if (typeof notify !== 'function') throw new TypeError('notify must be a function');
   const pushDelegation = typeof notifyDelegation === 'function' ? notifyDelegation : null;
   const pollMs = Number.isFinite(options?.pollMs) && options.pollMs > 0 ? options.pollMs : POLL_MS;
+  const activePollMinMs = Math.max(pollMs, POLL_MS) - 150;
   const clock = typeof options?.now === 'function' ? options.now : () => Date.now();
+  const cards = options?.cards ?? createSessionCards(pi, { now: clock });
 
   const active = new Map();
   const pendingAnchors = new Map();
@@ -125,12 +147,194 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
   const sessionLabels = new Map();
   const watchers = new Map(); // sessionId -> { failures, retryAt, busy, promise }
   const delegations = canReadTranscript ? createDelegations({ label: labelsFor, now: clock }) : null;
+  const todoTracker = canReadTranscript ? createTodoProgress() : null;
+  // Sessions whose single bounded lookback already ran: it never repeats, so an
+  // ordinary poll reads only the newest page again.
+  const todoLookbackDone = new Set();
+  // Optional host contract pi-pets/progress: only resolved when desktop.listOperations
+  // declares it and desktop.control + session.read.all are present. Values are
+  // authoritative per field; undefined means "unavailable, use the receipts".
+  const hostProgress = new Map(); // sessionId -> { running?: int, todo?: {completed,total}|null }
+  const progressSessions = new Set(); // sessions polled on the shared tick
+  const progressInflight = new Set(); // at most one host progress request per session
+  const progressRefresh = new Set(); // sessions owed one follow-up poll after an in-flight request
+  const progressDenied = new Set(); // sessions the host refused: other sessions keep reading
+  const hostPollWall = new Map(); // sessionId -> wall time of the last host progress request
+  let progressSupport = null;
+  if (typeof cards.setTodoProgress === 'function') cards.setTodoProgress(cardTodo);
+  if (typeof cards.setRunningSubagents === 'function') cards.setRunningSubagents(cardRunning);
+  if (typeof cards.setProgress === 'function') cards.setProgress(cardDelegation);
   let disposed = false;
   let pollTimer = null;
   // The turn record whose bubble this tracker actually sent last. It only
   // gates the start-notice correction below; per-session lifecycle, message
   // anchors and terminal bubbles stay keyed by each record itself.
   let lastEmittedRecord = null;
+
+  function activeHasSession(sessionId) {
+    for (const record of active.values()) if (record.sessionId === sessionId) return true;
+    return false;
+  }
+
+  function hostRunning(sessionId) {
+    const value = hostProgress.get(sessionId);
+    return value && Number.isInteger(value.running) ? value.running : null;
+  }
+
+  function hostTodo(sessionId) {
+    const value = hostProgress.get(sessionId);
+    if (!value) return undefined;
+    if (value.todo === null) return null;
+    return value.todo && typeof value.todo === 'object' ? value.todo : undefined;
+  }
+
+  // The card's live numbers: an authoritative host field wins per field, an
+  // omitted/unavailable field falls back to the structured transcript receipts.
+  function cardRunning(sessionId) {
+    if (!canReadTranscript) return null;
+    const authoritative = hostRunning(sessionId);
+    if (authoritative !== null) return authoritative;
+    return delegations ? delegations.countRunning(sessionId) : null;
+  }
+
+  function cardTodo(sessionId) {
+    const authoritative = hostTodo(sessionId);
+    if (authoritative !== undefined) return authoritative;
+    return todoTracker ? todoTracker.progress(sessionId) : null;
+  }
+
+  function hasKnownRunning(sessionId) {
+    const count = cardRunning(sessionId);
+    return (count || 0) > 0;
+  }
+
+  function hostProgressSupported() {
+    if (disposed || !canReadTranscript) return Promise.resolve(false);
+    if (typeof pi?.desktop?.invoke !== 'function' || typeof cards.supports !== 'function') return Promise.resolve(false);
+    if (!progressSupport) {
+      progressSupport = Promise.resolve()
+        .then(() => cards.supports('pi-pets/progress'))
+        .then((value) => value === true)
+        .catch(() => false);
+    }
+    return progressSupport;
+  }
+
+  function clearHostFields(sessionId) {
+    if (hostProgress.delete(sessionId) && delegations) publishDelegations();
+  }
+
+  function trackProgress(sessionId) {
+    if (!sessionId || disposed) return;
+    progressSessions.add(sessionId);
+    while (progressSessions.size > MAX_SESSION_LABELS) {
+      const oldest = progressSessions.values().next().value;
+      progressSessions.delete(oldest);
+    }
+  }
+
+  function untrackProgress(sessionId) {
+    progressSessions.delete(sessionId);
+    hostPollWall.delete(sessionId);
+  }
+
+  // A refusal (scope or permission) applies to that one session only: other sessions the
+  // plugin may still read keep their host progress.
+  function denyProgress(sessionId) {
+    progressDenied.add(sessionId);
+    while (progressDenied.size > MAX_SESSION_LABELS) progressDenied.delete(progressDenied.values().next().value);
+    untrackProgress(sessionId);
+  }
+
+  /**
+   * One-shot host progress request that never drops a trailing turn-end refresh: if a
+   * request for the session is already in flight, exactly one follow-up runs after it
+   * settles, so a stale answer cannot hide helpers that arrived before the turn ended.
+   */
+  function requestHostProgress(sessionId) {
+    if (disposed || typeof sessionId !== 'string' || !sessionId) return;
+    if (progressInflight.has(sessionId)) {
+      progressRefresh.add(sessionId);
+      while (progressRefresh.size > MAX_SESSION_LABELS) progressRefresh.delete(progressRefresh.values().next().value);
+      return;
+    }
+    void pollHostProgress(sessionId);
+  }
+
+  async function pollHostProgress(sessionId) {
+    if (disposed || typeof sessionId !== 'string' || !sessionId) return false;
+    if (progressInflight.has(sessionId)) return false;
+    if (progressDenied.has(sessionId)) return false;
+    if (!(await hostProgressSupported())) return false;
+    if (disposed || progressInflight.has(sessionId) || progressDenied.has(sessionId)) return false;
+    progressInflight.add(sessionId);
+    hostPollWall.set(sessionId, Date.now());
+    let result;
+    try {
+      result = await pi.desktop.invoke({ operation: 'pi-pets/progress', args: [sessionId] });
+    } catch (error) {
+      if (isPermissionDenied(error)) denyProgress(sessionId);
+      clearHostFields(sessionId);
+      return false;
+    } finally {
+      progressInflight.delete(sessionId);
+      if (progressRefresh.delete(sessionId) && !disposed) {
+        queueMicrotask(() => { if (!disposed && !progressDenied.has(sessionId)) void pollHostProgress(sessionId); });
+      }
+    }
+    if (disposed) return false;
+    if (!result || typeof result !== 'object' || result.ok === false || result.error) {
+      if (isPermissionDenied(result)) denyProgress(sessionId);
+      clearHostFields(sessionId);
+      return false;
+    }
+    let changed = false;
+    const next = { ...(hostProgress.get(sessionId) || {}) };
+    if (Object.prototype.hasOwnProperty.call(result, 'runningSubagents') &&
+        Number.isInteger(result.runningSubagents) && result.runningSubagents >= 0) {
+      const running = result.runningSubagents;
+      if (next.running !== running) changed = true;
+      next.running = running;
+      if (running === 0 && delegations?.clearSession) {
+        if (delegations.clearSession(sessionId)) changed = true;
+      }
+    } else if (next.running !== undefined) {
+      delete next.running;
+      changed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(result, 'todoProgress')) {
+      const todo = result.todoProgress;
+      if (todo === null) {
+        if (next.todo !== null) changed = true;
+        next.todo = null;
+        if (todoTracker?.clearSession) todoTracker.clearSession(sessionId);
+      } else if (todo && typeof todo === 'object' &&
+          Number.isInteger(todo.completed) && Number.isInteger(todo.total) &&
+          todo.completed >= 0 && todo.total >= 0 && todo.completed <= todo.total) {
+        const value = todo.total < 1 ? null : { completed: todo.completed, total: todo.total };
+        if (JSON.stringify(next.todo) !== JSON.stringify(value)) changed = true;
+        next.todo = value;
+        if (value === null && todoTracker?.clearSession) todoTracker.clearSession(sessionId);
+      } else if (next.todo !== undefined) {
+        delete next.todo;
+        changed = true;
+      }
+    } else if (next.todo !== undefined) {
+      delete next.todo;
+      changed = true;
+    }
+    if (next.running === undefined && next.todo === undefined) hostProgress.delete(sessionId);
+    else hostProgress.set(sessionId, next);
+    if (changed && delegations) publishDelegations();
+    // Keep the bounded post-turn refresh in step with what the host reports.
+    if (hasKnownRunning(sessionId)) {
+      if (!activeHasSession(sessionId)) ensureWatcher(sessionId);
+      trackProgress(sessionId);
+    } else if (!activeHasSession(sessionId)) {
+      stopWatcher(sessionId);
+    }
+    return changed;
+  }
 
   function rememberLabel(sessionId, title) {
     if (!sessionId) return;
@@ -155,6 +359,30 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     } catch { /* UI delivery is best effort */ }
   }
 
+  /**
+   * Per-session second line for the session card: only this session's running
+   * subagent count and its own unexpired terminal notice (8 s from `at`).
+   * Titles, delegation IDs and subagent text never appear here.
+   */
+  function cardDelegation(sessionId) {
+    if (!delegations || disposed) return null;
+    const count = cardRunning(sessionId) || 0;
+    const notice = typeof delegations.sessionNotice === 'function' ? delegations.sessionNotice(sessionId) : null;
+    const fresh = notice && clock() - notice.at < DELEGATION_NOTICE_MS ? notice : null;
+    const zh = [];
+    const en = [];
+    if (count > 0) {
+      zh.push(`${count} 个子代理运行中`);
+      en.push(`${count} subagent${count > 1 ? 's' : ''} running`);
+    }
+    if (fresh) {
+      zh.push(fresh.text);
+      en.push(fresh.textEn);
+    }
+    if (!zh.length) return null;
+    return { zh: zh.join(' · '), en: en.join(' · ') };
+  }
+
   function send(state, text, textEn, kind) {
     if (disposed || !VALID_STATES.has(state)) return;
     try {
@@ -162,11 +390,16 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     } catch { /* UI delivery is best effort */ }
   }
 
-  function emit(record, state, text, noticeClass, textEn = text) {
+  function emit(record, state, body, noticeClass, bodyEn = body) {
+    const kind = noticeClass.split(':', 1)[0];
+    // The card keeps title and body apart; terminal cards are finished in end().
+    if (!['completed', 'failed', 'aborted'].includes(kind)) {
+      cards.update(record.sessionId, record.turnId, { state, text: body, textEn: bodyEn });
+    }
     const key = `${state}\u0000${noticeClass}`;
     if (record.lastNotice === key) return;
     record.lastNotice = key;
-    send(state, text, textEn, noticeClass.split(':', 1)[0]);
+    send(state, `${taskName(record)}：${body}`, `${taskNameEn(record)}: ${bodyEn}`, kind);
     lastEmittedRecord = record;
   }
 
@@ -194,15 +427,17 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     const changed = record.title !== title;
     record.title = title;
     rememberLabel(record.sessionId, title);
+    cards.title(record.sessionId, record.turnId, title);
     if (!changed || !record.startedNoticeSent || record.ending) return;
     if (record.lastNotice !== STARTED_NOTICE) return;
     if (lastEmittedRecord !== record) return;
     if (active.get(turnKey(record.sessionId, record.turnId)) !== record) return;
-    emit(record, 'running', `${title}：已开始`, `started:${title}`, `${title}: started`);
+    emit(record, 'running', '已开始', `started:${title}`, 'started');
   }
 
   function needsPolling() {
     if (watchers.size > 0) return true;
+    if (progressSessions.size > 0) return true;
     return [...active.values()].some((record) => record.anchorId && !record.anchorInvalid && !record.readDisabled);
   }
 
@@ -216,10 +451,27 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     if (!canReadTranscript || pollTimer || disposed) return;
     if (!needsPolling()) return;
     pollTimer = setInterval(() => {
+      // Active main turns keep the production transcript cadence even when the test tick is
+      // faster; the 150 ms slack absorbs timer jitter so a 1200 ms tick is never skipped.
+      const wall = Date.now();
       for (const record of active.values()) {
-        if (record.anchorId && !record.anchorInvalid && !record.readDisabled) void pollRecord(record);
+        if (record.anchorId && !record.anchorInvalid && !record.readDisabled &&
+            wall - record.lastPollWall >= activePollMinMs) void pollRecord(record);
       }
       for (const [sessionId, watcher] of [...watchers]) void pollWatcher(sessionId, watcher);
+      // Optional host progress shares this one bounded tick: at most one request per
+      // session in flight, and only sessions that still have a card being followed.
+      for (const sessionId of [...progressSessions]) {
+        if (!activeHasSession(sessionId) && !watchers.has(sessionId)) {
+          progressSessions.delete(sessionId);
+          hostPollWall.delete(sessionId);
+          continue;
+        }
+        // Active main turns refresh host progress at the production cadence (same pacing
+        // as their transcript poll); finished sessions with a watcher follow every tick.
+        if (activeHasSession(sessionId) && wall - (hostPollWall.get(sessionId) || 0) < activePollMinMs) continue;
+        void pollHostProgress(sessionId);
+      }
     }, pollMs);
     pollTimer.unref?.();
   }
@@ -268,6 +520,26 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     return pi.session.listMessages(input);
   }
 
+  /**
+   * One bounded lookback for a checklist committed before the current turn
+   * anchor. It reuses the poll's own page reads, runs at most once per session
+   * and stops at the first page carrying a committed TodoWrite receipt.
+   */
+  async function lookbackTodo(sessionId, latestPage) {
+    if (!todoTracker || todoTracker.known(sessionId) || todoLookbackDone.has(sessionId)) return;
+    todoLookbackDone.add(sessionId);
+    while (todoLookbackDone.size > MAX_SESSION_LABELS) todoLookbackDone.delete(todoLookbackDone.values().next().value);
+    let cursor = latestPage?.nextCursor || null;
+    const visited = new Set();
+    for (let pageCount = 0; pageCount < TODO_LOOKBACK_PAGES && cursor && !visited.has(cursor) && !disposed; pageCount += 1) {
+      visited.add(cursor);
+      const page = await readPage(sessionId, cursor);
+      if (disposed) return;
+      if (todoTracker.ingest(sessionId, listItems(page))) return;
+      cursor = page?.nextCursor || null;
+    }
+  }
+
   async function pollRecord(record, forceAfterCurrent = false) {
     if (!canReadTranscript || !record.anchorId || record.anchorInvalid || record.readDisabled ||
         typeof pi?.session?.listMessages !== 'function' || disposed) return;
@@ -276,6 +548,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
       if (forceAfterCurrent) return pollRecord(record, true);
       return;
     }
+    record.lastPollWall = Date.now();
     record.pollPromise = (async () => {
       try {
         const latestPage = await readPage(record.sessionId, null);
@@ -326,8 +599,12 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
         // Live, anchored rows are the only source that may create a delegation;
         // Task/TaskWait/TaskList/TaskStop never surface as generic tool bubbles.
         if (delegations) {
-          delegations.ingest(record.sessionId, match.messages, { create: true });
+          delegations.ingest(record.sessionId, match.messages, { create: true, createAggregate: true });
           publishDelegations();
+        }
+        if (todoTracker) {
+          todoTracker.ingest(record.sessionId, match.messages);
+          if (!todoTracker.known(record.sessionId)) await lookbackTodo(record.sessionId, latestPage);
         }
         for (const message of match.messages) {
           const tool = toolInfo(message);
@@ -335,7 +612,9 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
           const status = String(tool?.status ?? '').toLowerCase();
           if (!name || !['running', 'streaming', 'success', 'error'].includes(status)) continue;
           const classKey = name.toLowerCase();
+          if (classKey === 'todowrite') continue; // structured checklist progress, never a generic bubble
           if (DELEGATION_TOOLS.has(classKey)) continue; // owned by the delegation feed
+          if (hasDelegationReceipt(message)) continue; // delegation-shaped rows never become generic bubbles
           if (record.seenTools.has(classKey)) continue;
           record.seenTools.add(classKey);
           const waitingForUser = ['asktool', 'askuser'].includes(classKey) &&
@@ -347,8 +626,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
             status === 'running' || status === 'streaming' ? `running ${name}` :
               status === 'error' ? `${name} returned an error` : `completed ${name}`;
           if (!record.ending) {
-            emit(record, waitingForUser ? 'waiting' : 'running',
-              `${taskName(record)}：${action}`, `tool:${classKey}`, `${taskNameEn(record)}: ${actionEn}`);
+            emit(record, waitingForUser ? 'waiting' : 'running', action, `tool:${classKey}`, actionEn);
           }
         }
         const last = match.messages.filter((message) => message?.role === 'assistant' || message?.role === 'tool').at(-1);
@@ -379,13 +657,14 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
   function ensureWatcher(sessionId) {
     if (!delegations || !canReadTranscript || disposed) return;
     if (typeof pi?.session?.listMessages !== 'function') return;
-    if (!delegations.hasRunning(sessionId)) {
+    if (!hasKnownRunning(sessionId)) {
       stopWatcher(sessionId);
       return;
     }
     if (!watchers.has(sessionId)) {
       watchers.set(sessionId, { failures: 0, retryAt: 0, busy: false, promise: null });
     }
+    if (!activeHasSession(sessionId)) trackProgress(sessionId);
     ensurePollTimer();
   }
 
@@ -395,8 +674,9 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
    * state, and nothing is left ticking afterwards.
    */
   function stopWatcher(sessionId) {
-    if (!watchers.delete(sessionId)) return;
-    publishDelegations();
+    const removed = watchers.delete(sessionId);
+    if (removed) publishDelegations();
+    if (!activeHasSession(sessionId)) untrackProgress(sessionId);
     stopPollTimerIfIdle();
   }
 
@@ -404,7 +684,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     if (!delegations || disposed) return;
     // Checked before the backoff, so an expired or settled delegation ends the
     // refresh on the first tick after its evidence is gone.
-    if (!delegations.hasRunning(sessionId)) {
+    if (!hasKnownRunning(sessionId)) {
       stopWatcher(sessionId);
       return;
     }
@@ -421,9 +701,14 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
           const page = await readPage(sessionId, cursor);
           if (disposed) return; // unload discards a slow return
           pages += 1;
-          delegations.ingest(sessionId, listItems(page), { create: false });
+          // Only the newest page may add a late running helper (bounded post-turn
+          // window); older pages stay update-only, and terminal rows never create.
+          const options = pages === 1
+            ? { create: true, createAggregate: true, createRunningOnly: true }
+            : { create: false };
+          delegations.ingest(sessionId, listItems(page), options);
           publishDelegations();
-          if (!delegations.hasRunning(sessionId)) return;
+          if (!hasKnownRunning(sessionId)) return;
           cursor = page?.nextCursor || null;
           if (!cursor || visited.has(cursor)) return;
           visited.add(cursor);
@@ -446,7 +731,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
         watcher.failures = 0;
         watcher.retryAt = 0;
       }
-      if (!delegations.hasRunning(sessionId)) stopWatcher(sessionId);
+      if (!hasKnownRunning(sessionId)) stopWatcher(sessionId);
     }
   }
 
@@ -461,8 +746,13 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
       anchorId: '', anchorInvalid: false, readDisabled: false,
       scannedItems: [], scanCursor: null,
       sessionTitlePromise: null, pollPromise: null, seenTools: new Set(), startedNoticeSent: false,
+      lastPollWall: 0,
     };
     active.set(key, record);
+    cards.start({ sessionId, turnId, title: record.title });
+    trackProgress(sessionId);
+    ensurePollTimer();
+    void pollHostProgress(sessionId);
     const anchorId = pendingAnchors.get(key);
     if (anchorId) {
       pendingAnchors.delete(key);
@@ -470,7 +760,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
       void pollRecord(record);
       ensurePollTimer();
     }
-    emit(record, 'running', `${taskName(record)}：已开始`, 'started', `${taskNameEn(record)}: started`);
+    emit(record, 'running', '已开始', 'started', 'started');
     record.startedNoticeSent = true;
     // The lookup for this exact observed session ID is kicked here without
     // blocking the start event; its result only lands in a later status.
@@ -498,6 +788,7 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     }
     record.anchorId = payload.messageId;
     await pollRecord(record);
+    void pollHostProgress(sessionId);
     ensurePollTimer();
   }
 
@@ -524,17 +815,24 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     ensureWatcher(sessionId);
     stopPollTimerIfIdle();
 
-    const name = taskName(record);
-    const nameEn = taskNameEn(record);
     const reason = String(payload.reason ?? '').toLowerCase();
     if (['error', 'failed', 'failure'].includes(reason)) {
-      emit(record, 'failed', `${name}：执行失败`, 'failed', `${nameEn}: failed`);
+      emit(record, 'failed', '执行失败', 'failed', 'failed');
+      await cards.finish(sessionId, turnId, { state: 'failed', kind: 'failed', text: '执行失败', textEn: 'failed' });
     } else if (['aborted', 'abort', 'cancelled', 'canceled', 'stopped', 'interrupted'].includes(reason)) {
-      emit(record, 'idle', `${name}：已中止`, 'aborted', `${nameEn}: aborted`);
+      emit(record, 'idle', '已中止', 'aborted', 'aborted');
+      await cards.finish(sessionId, turnId, { state: 'idle', kind: 'aborted', text: '已中止', textEn: 'aborted' });
     } else {
       const result = record.result || '本轮已结束';
       const resultEn = record.result || 'this turn ended';
-      emit(record, 'review', `${name}：${result}`, 'completed', `${nameEn}: ${resultEn}`);
+      emit(record, 'review', result, 'completed', resultEn);
+      await cards.finish(sessionId, turnId, { state: 'review', kind: 'completed', text: result, textEn: resultEn });
+    }
+    // One trailing host-progress check after the turn ended; if helpers remain
+    // running the shared tick keeps following until the host clears them.
+    if (canReadTranscript && !disposed) {
+      requestHostProgress(sessionId);
+      if (!hasKnownRunning(sessionId) && !watchers.has(sessionId)) untrackProgress(sessionId);
     }
   }
 
@@ -564,7 +862,20 @@ async function startTasks(pi, notify, notifyDelegation = () => {}, options = {})
     active.clear();
     pendingAnchors.clear();
     watchers.clear();
+    progressSessions.clear();
+    progressInflight.clear();
+    progressRefresh.clear();
+    progressDenied.clear();
+    hostPollWall.clear();
+    hostProgress.clear();
+    progressSupport = null;
     delegations?.clear();
+    todoTracker?.clear();
+    todoLookbackDone.clear();
+    if (typeof cards.setProgress === 'function') cards.setProgress(null);
+    if (typeof cards.setTodoProgress === 'function') cards.setTodoProgress(null);
+    if (typeof cards.setRunningSubagents === 'function') cards.setRunningSubagents(null);
+    cards.clear();
     for (const remove of removers.splice(0)) {
       try { await remove(); } catch { /* host may have already removed the listener */ }
     }

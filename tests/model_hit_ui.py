@@ -8,6 +8,7 @@ from playwright.sync_api import expect, sync_playwright
 URL = (Path(__file__).resolve().parents[1] / "package/renderer/index.html").as_uri()
 FIXTURE = """
 window.sample = {active:'atlas-test', size:100, bubbles:true, openRequest:0,
+  navigation:{newTask:false, settings:true},
   pets:[{id:'sprout', name:'Moss', revision:'builtin', source:'builtin'},
         {id:'atlas-test', name:'Fixture', revision:'11', source:'petdex'}],
   task:{state:'idle', text:'', at:0}, delegation:{running:null, notice:null}};
@@ -26,9 +27,20 @@ function testSheet(rows) {
   }
   return sheets.get(rows);
 }
+window.openSettingsCalls = [];
+window.revealViewCalls = [];
+window.allCalls = [];
 window.pluginBridge = {invoke: async (c,p) => {
-  if(c==='ui.revealView') {window.lastView=p.viewId; return true;}
+  window.allCalls.push(c);
   if(c==='pet.state') return sample;
+  if(c==='pet.settings') return {active:sample.active, size:sample.size, bubbles:sample.bubbles, pets:sample.pets};
+  if(c==='pet.openSettings') { window.openSettingsCalls.push(p === undefined ? null : p); return {ok:true}; }
+  if(c==='ui.revealView') {
+    window.revealViewCalls.push(p === undefined ? null : p);
+    const error = new Error('plugin does not declare a work panel view');
+    error.code = 'NOT_FOUND';
+    throw error;
+  }
   if(c==='pet.attach') return {openBook:false,openRequest:0};
   if(c==='app.getAppearance') return {locale:'zh-CN'};
   if(c==='pet.image') return testSheet(Number(sample.pets[1].revision));
@@ -148,10 +160,84 @@ def run(page):
         expect(book).to_be_visible(); page.locator("#close").click()
     figure.focus(); page.keyboard.press("Shift+F10")
     expect(menu).to_be_visible(); page.keyboard.press("Escape")
+    # New settings contract, exercised with navigation {newTask:false, settings:true}: the mini
+    # strip button and the right-click menu entry each invoke pet.openSettings exactly once, stay
+    # on this page (no settings.html?surface=widget, no #returnToPet) and close the menu only.
+    def calls():
+        return page.evaluate("window.openSettingsCalls.length")
+
+    def stay():
+        return page.evaluate("() => { window.__stay = (window.__stay || 0) + 1; return window.__stay; }")
+
+    def stayed(marker, label):
+        assert page.evaluate("() => window.__stay") == marker, (label, "navigated away")
+        assert page.url == URL, (label, page.url)
+        assert page.evaluate("window.moves.length") == moves_before, (label, "pet moved")
+        expect(atlas).to_be_visible(); expect(book).to_be_hidden(); expect(menu).to_be_hidden()
+        expect(page.locator("#hint")).to_be_hidden()
+
+    def wait_open_settings(marker, before, label):
+        page.wait_for_function("(n) => window.openSettingsCalls.length > n", arg=before, timeout=3000)
+        assert calls() == before + 1, (label, calls(), before)
+        stayed(marker, label)
+
+    assert page.evaluate(
+        "sample.navigation && sample.navigation.newTask === false && sample.navigation.settings === true"
+    )
+    moves_before = page.evaluate("window.moves.length")
+    before = calls(); marker = stay()
     page.locator("#miniSettings").focus(); page.locator("#miniSettings").click()
-    expect(book).to_be_hidden(); assert page.evaluate("window.lastView") == "pi-pets-settings"
-    figure.focus(); page.keyboard.press("Shift+F10"); page.locator("#menuSettings").click()
-    expect(book).to_be_hidden(); expect(menu).to_be_hidden()
+    wait_open_settings(marker, before, "miniSettings")
+    before = calls(); marker = stay()
+    figure.focus(); page.keyboard.press("Shift+F10")
+    expect(menu).to_be_visible()
+    page.locator("#menuSettings").click()
+    wait_open_settings(marker, before, "menuSettings")
+    assert page.evaluate("window.revealViewCalls.length") == 0, page.evaluate("window.revealViewCalls")
+    assert "session/create" not in page.evaluate("window.allCalls"), page.evaluate("window.allCalls")
+    assert page.evaluate("window.hostMenus") == 0
+
+    # Unadapted host fallback: missing navigation or {newTask:false, settings:false} keeps the
+    # gear and attempts the legacy ui.revealView once from either entry. The bridge rejects it
+    # like an unadapted PID 0.25.1 (sidebar views filtered), so only then is the short hint shown;
+    # no openSettings, no page change and no pet movement.
+    gear = page.locator("#miniSettings").inner_html()
+    for label, setup in (
+        ("settings:false", "sample.navigation = {newTask:false, settings:false}"),
+        ("no navigation", "delete sample.navigation"),
+    ):
+        page.evaluate("() => { %s; return render(sample); }" % setup)
+        assert page.locator("#miniSettings").inner_html() == gear, (label, "gear changed")
+        for entry in ("miniSettings", "menuSettings"):
+            before = calls()
+            before_reveal = page.evaluate("window.revealViewCalls.length")
+            moves_before = page.evaluate("window.moves.length")
+            marker = stay()
+            if entry == "miniSettings":
+                page.locator("#petDock").hover(); page.locator("#miniSettings").click()
+            else:
+                figure.focus(); page.keyboard.press("Shift+F10")
+                expect(menu).to_be_visible(); page.locator("#menuSettings").click()
+            hint = page.locator("#hint")
+            expect(hint).to_be_visible()
+            assert page.evaluate("window.revealViewCalls.length") == before_reveal + 1, (
+                label, entry, page.evaluate("window.revealViewCalls"))
+            assert page.evaluate("window.revealViewCalls.at(-1)") == {"viewId": "pi-pets-settings"}, (
+                label, entry, page.evaluate("window.revealViewCalls"))
+            text = hint.text_content() or ""
+            assert text == "未能打开，请点 PID 左侧「宠物设置」", (label, entry, text)
+            assert calls() == before, (label, entry, "unexpected pet.openSettings", calls())
+            assert page.evaluate("window.moves.length") == moves_before, (label, entry, "pet moved")
+            assert page.evaluate("() => window.__stay") == marker, (label, entry, "navigated away")
+            assert page.url == URL, (label, entry, page.url)
+            expect(atlas).to_be_visible(); expect(book).to_be_hidden()
+            if menu.is_visible():
+                page.keyboard.press("Escape")
+            expect(menu).to_be_hidden()
+    page.evaluate("() => { sample.navigation = {newTask:false, settings:true}; return render(sample); }")
+    assert page.locator("#miniSettings").inner_html() == gear
+    page.mouse.move(3, 3)
+    assert page.evaluate("window.hostMenus") == 0
     rail = page.locator("#rail").bounding_box()
     drag((rail["x"]+rail["width"]/2, rail["y"]+rail["height"]/2), True)
 

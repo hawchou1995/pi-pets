@@ -15,7 +15,7 @@
     prev: ["上一页", "Previous"], next: ["下一页", "Next"], page: ["页码", "Page"],
     use: ["选用", "Use pet"], active: ["已选用", "In use"], add: ["加入本地库", "Add to library"],
     added: ["已加入", "Added"], adding: ["加入中…", "Adding…"], loading: ["正在读取…", "Loading…"],
-    localEmpty: ["本地库暂无宠物，可从下方导入。", "No pets yet. Import one below."],
+    localEmpty: ["本地库暂无宠物，可从上方「导入宠物」添加。", "No pets yet. Add one from Import a pet above."],
     noLibrary: ["暂无可显示的宠物。", "No library available yet."],
     empty: ["没有找到宠物。试试其他关键词或来源。", "No pets found. Try another search or source."],
     catalogError: ["未能读取图鉴。", "Could not load this catalog."],

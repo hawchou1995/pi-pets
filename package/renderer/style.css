@@ -607,6 +607,15 @@ html.pet-fit #petDock #rail {
    row with its two buttons grows into the pet instead of out of the window under it. */
 html.pet-fit #bar {
   bottom: var(--pet-fit-bar-bottom, 2px);
+  /* The placed offset is part of the crop-box geometry: land on it at once instead of sliding in
+     over the first 0.16s, or a fit taken mid-slide measures the strip below the pet and sizes the
+     window from that transient rect. Width/height/padding still animate for the hover pill. */
+  transition:
+    width 0.16s ease,
+    height 0.16s ease,
+    border-radius 0.16s ease,
+    padding 0.16s ease,
+    box-shadow 0.16s ease;
 }
 html.pet-fit #petDock:hover #bar,
 html.pet-fit #petDock:has(:focus-visible) #bar {
@@ -617,4 +626,512 @@ html.pet-fit #petDock:has(:focus-visible) #bar {
    widget-fit.js keeps the pet on the same screen coordinates. */
 html.pet-fit #stage.pet-below {
   flex-direction: column-reverse;
+}
+/* ---- Session cards ------------------------------------------------------------------------
+   A fixed 330x56 light pill (radius 28, soft offset shadow) with a bold ~13px title and a grey
+   status line, each truncated to one line. Up to four cards stagger by 28px with the newest on
+   top; a hovered or keyboard-focused card paints in front without moving. The container keeps
+   10px of side room for the 20px overhanging close control, so the full card stack is 350px wide
+   under PetFit and adapts to the viewport everywhere else. */
+#bubble.session-stack[data-mode="cards"] {
+  position: relative;
+  width: min(350px, 100%);
+  max-width: none;
+  max-height: none;
+  overflow: visible;
+  padding: 8px 10px 10px;
+  background: transparent;
+  color: #16181a;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  text-align: start;
+}
+html.pet-fit #bubble.session-stack[data-mode="cards"] {
+  width: 350px;
+}
+#bubble.session-stack[data-mode="cards"] .sc-stack {
+  position: relative;
+  width: 100%;
+  height: calc(56px + 28px * var(--sc-extra, 0));
+  transition: height 180ms cubic-bezier(0.2, 0.9, 0.25, 1);
+}
+.sc-more {
+  position: absolute;
+  right: 18px;
+  bottom: 6px;
+  z-index: 1500;
+  color: #63686d;
+  font-size: 10px;
+  line-height: 15px;
+  white-space: nowrap;
+  pointer-events: none;
+  transition: opacity 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.session-card:hover ~ .sc-more,
+.sc-stack:has(.session-card:hover) .sc-more {
+  opacity: 0;
+}
+.session-card {
+  position: absolute;
+  left: 0;
+  top: calc(28px * var(--sc-index, 0));
+  z-index: var(--sc-z, 1);
+  width: 330px;
+  max-width: 100%;
+  height: 56px;
+  margin: 0;
+  border-radius: 28px;
+  background: #f4f4f3;
+  color: #14171a;
+  box-shadow:
+    0 6px 16px rgba(18, 26, 34, 0.16),
+    0 1px 3px rgba(18, 26, 34, 0.12);
+  text-align: start;
+  transition: box-shadow 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.session-card[data-front="true"] {
+  z-index: 1100;
+}
+.session-card:has(:focus-visible) {
+  box-shadow:
+    0 0 0 2.5px #3d6ea6,
+    0 6px 16px rgba(18, 26, 34, 0.16);
+}
+@keyframes sc-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.session-card.sc-enter {
+  animation: sc-in 240ms cubic-bezier(0.2, 1.35, 0.35, 1) both;
+  animation-delay: calc(var(--sc-index, 0) * 36ms);
+}
+.session-card button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+.sc-main {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0 74px 0 16px;
+  border: 0;
+  border-radius: 28px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+/* Only terminal cards (completed / failed / aborted) carry the check or cross before the title. */
+.session-card[data-kind="completed"] .sc-main,
+.session-card[data-kind="failed"] .sc-main,
+.session-card[data-kind="aborted"] .sc-main {
+  padding-left: 38px;
+}
+button.sc-main {
+  cursor: pointer;
+}
+div.sc-main {
+  cursor: default;
+}
+.sc-main:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: -3px;
+}
+.sc-icon {
+  position: absolute;
+  left: 16px;
+  top: 50%;
+  translate: 0 -50%;
+  display: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #8a9096;
+  color: #fff;
+}
+.session-card[data-kind="completed"] .sc-icon,
+.session-card[data-kind="failed"] .sc-icon,
+.session-card[data-kind="aborted"] .sc-icon {
+  display: grid;
+}
+.sc-icon svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+.sc-icon[data-icon="completed"] {
+  background: #22a04a;
+}
+.sc-icon[data-icon="failed"],
+.sc-icon[data-icon="aborted"] {
+  background: #d93a3a;
+}
+.sc-icon[data-icon="running"] {
+  background: #2f74d0;
+}
+.sc-icon[data-icon="waiting"] {
+  background: #b8862b;
+}
+.sc-icon[data-icon="review"] {
+  background: #2a8a7a;
+}
+.sc-icon[data-icon="idle"] {
+  background: #7f868c;
+}
+.sc-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  height: 100%;
+  min-width: 0;
+}
+.sc-title {
+  display: block;
+  overflow: hidden;
+  color: #121417;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sc-status {
+  display: block;
+  overflow: hidden;
+  color: #63686d;
+  font-size: 11.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.sc-status[data-tone="error"] {
+  color: #b4232c;
+}
+.sc-status[data-tone="queued"] {
+  color: #1f5fae;
+}
+.sc-status[data-tone="progress"] {
+  color: #1f5fae;
+  font-variant-numeric: tabular-nums;
+}
+/* A card behind the front one only shows a 28px band carrying title and status on one row: the
+   lower band when it sits below the front card, the upper band when it sits above it. */
+.session-card:not([data-front="true"]) .sc-main {
+  display: flex;
+  align-items: flex-end;
+  padding-bottom: 6px;
+}
+.session-card:not([data-front="true"]) .sc-text {
+  flex-direction: row;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 8px;
+  height: auto;
+  overflow: hidden;
+}
+.session-card:not([data-front="true"]) .sc-text .sc-title {
+  flex: 0 1 auto;
+  max-width: 58%;
+}
+.session-card:not([data-front="true"]) .sc-text .sc-status {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* Progress text carries live numbers, so in a covered band the title gives up width instead of
+   the status: the status keeps its intrinsic width and both counts stay readable. */
+.session-card:not([data-front="true"])[data-progress] .sc-text {
+  gap: 6px;
+}
+.session-card:not([data-front="true"])[data-progress] .sc-text .sc-title {
+  flex: 1 1 0;
+  max-width: none;
+  min-width: 0;
+}
+.session-card:not([data-front="true"])[data-progress] .sc-text .sc-status {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+.session-card:not([data-front="true"]) .sc-icon {
+  top: auto;
+  bottom: 7px;
+  translate: none;
+}
+.session-card[data-band="top"] .sc-main {
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 0;
+}
+.session-card[data-band="top"] .sc-icon {
+  top: 7px;
+  bottom: auto;
+  translate: none;
+}
+/* Hover / focus actions: reply (curved arrow) and stop (solid square) in the right cap. */
+.sc-actions {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  translate: 0 -50%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.session-card:hover .sc-actions,
+.session-card:focus-within .sc-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.session-card[data-editing="true"] .sc-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+.sc-action {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #3c4146;
+  transition:
+    background-color 100ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sc-action:hover {
+  background: rgba(22, 27, 32, 0.09);
+}
+.sc-action:active {
+  background: rgba(22, 27, 32, 0.16);
+  transform: scale(0.92);
+}
+.sc-action:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: -1px;
+}
+.sc-reply svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.sc-stop {
+  width: 24px;
+  height: 24px;
+}
+.sc-stop-square {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+/* 20px close disc overhanging the card's top-left corner. */
+.sc-close {
+  position: absolute;
+  left: -10px;
+  top: -8px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  color: #3b4045;
+  box-shadow:
+    0 1px 4px rgba(10, 16, 22, 0.28),
+    0 0 0 1px rgba(10, 16, 22, 0.06);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 110ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.session-card:hover .sc-close,
+.session-card:focus-within .sc-close {
+  opacity: 1;
+  pointer-events: auto;
+}
+.sc-close:hover {
+  background: #eef0f1;
+}
+.sc-close:active {
+  transform: scale(0.9);
+}
+.sc-close:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: 1px;
+}
+.sc-close svg {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+/* In-place reply editor: same 56px pill, two rows (input + note), never pushes the card open. */
+.sc-editor {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28px;
+  grid-template-rows: 24px 15px;
+  align-content: center;
+  justify-content: stretch;
+  align-items: center;
+  column-gap: 4px;
+  padding: 7px 12px 6px 18px;
+}
+.sc-editor[hidden] {
+  display: none;
+}
+#bubble .sc-input {
+  grid-column: 1;
+  grid-row: 1;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  margin: 0;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 1.5px solid #b9bec3;
+  border-radius: 0;
+  background: transparent;
+  color: #121417;
+  font-size: 13px;
+  line-height: 22px;
+}
+#bubble .sc-input:focus,
+#bubble .sc-input:focus-visible {
+  outline: none;
+  border-bottom-color: #3d6ea6;
+}
+#bubble .sc-input[readonly] {
+  color: #5a6066;
+}
+#bubble .sc-send {
+  grid-column: 2;
+  grid-row: 1 / 3;
+  align-self: center;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #2f74d0;
+  color: #fff;
+  transition:
+    background-color 100ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 100ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#bubble .sc-send:hover:not(:disabled) {
+  background: #2662b3;
+}
+#bubble .sc-send:active:not(:disabled) {
+  transform: scale(0.92);
+}
+#bubble .sc-send:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+#bubble .sc-send:focus-visible {
+  outline: 3px solid #3d6ea6;
+  outline-offset: 1px;
+}
+#bubble .sc-send svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+#bubble .sc-note {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  overflow: hidden;
+  padding-right: 32px;
+  color: #6a6f74;
+  font-size: 10.5px;
+  line-height: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#bubble .sc-note[data-tone="error"] {
+  color: #b4232c;
+}
+#bubble .sc-note[data-tone="sending"] {
+  color: #1f5fae;
+}
+/* Hover-strip third button: up-chevron while the stack is open, bell + blue count when collapsed. */
+#petDock:hover #bar.has-sessions,
+#petDock:has(:focus-visible) #bar.has-sessions {
+  width: 88px;
+}
+#sessionToggle {
+  position: relative;
+}
+#sessionToggle[data-action="collapse"] .sc-ico-bell {
+  display: none;
+}
+#sessionToggle[data-action="expand"] .sc-ico-chevron {
+  display: none;
+}
+#sessionToggle .sc-badge {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: #2f74d0;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+/* Narrow non-fit windows: the progress line shrinks slightly so both counts stay whole. */
+@media (max-width: 320px) {
+  .session-card[data-progress] .sc-status {
+    font-size: 10px;
+    letter-spacing: -0.1px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-card.sc-enter {
+    animation: none;
+  }
+  .sc-stack,
+  .session-card,
+  .sc-actions,
+  .sc-close,
+  .sc-action,
+  .sc-send,
+  .sc-input {
+    transition: none;
+  }
 }

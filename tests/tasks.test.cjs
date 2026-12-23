@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { startTasks } = require('../package/lib/tasks.cjs');
+const { createSessionCards } = require('../package/lib/session-cards.cjs');
 
 function fakeHost({ permissions = [], denyEvents = [], title = '', titleFor, getTitle, readMessages = () => [] } = {}) {
   const listeners = new Map();
@@ -805,5 +806,71 @@ test('a running delegation that lost its evidence expires and withdraws the runn
   assert.equal(await waitFor(() => feeds.at(-1)?.running === null), true);
   assert.equal(feeds.at(-1).notice, null); // withdrawn, never claimed as failed
   assert.equal(feeds.some((f) => f.notice?.state === 'failed'), false);
+  await stop();
+});
+
+test('cards show each session\'s own running subagent count and terminal notice on one second line only', async () => {
+  let fakeNow = 100000;
+  const transcripts = {
+    a: [
+      taskRow('a-1', { delegationId: 'secret-a-id', agent: 'fixer', status: 'running', startedAt: 1 }),
+      { id: 'a-anchor', role: 'user', content: 'raw prompt A' },
+    ],
+    b: [
+      taskRow('b-1', { delegationId: 'secret-b-id', agent: 'fixer', status: 'running', startedAt: 2 }),
+      taskRow('b-2', { delegationId: 'secret-b-id-2', agent: 'fixer', status: 'running', startedAt: 3 }),
+      { id: 'b-anchor', role: 'user', content: 'raw prompt B' },
+    ],
+    c: [{ id: 'c-anchor', role: 'user', content: 'plain turn' }],
+  };
+  const { pi, events } = fakeHost({
+    permissions: ['session.observe', 'session.read.all'],
+    title: '同名会话',
+    readMessages: (input) => transcripts[input.sessionId],
+  });
+  const cards = createSessionCards(pi, { now: () => fakeNow });
+  const stop = await startTasks(pi, () => {}, () => {}, { cards, pollMs: 5, now: () => fakeNow });
+  const byId = () => Object.fromEntries(cards.snapshot().map((card) => [card.sessionId, card]));
+
+  await events.emit('session:turnStarted', { sessionId: 'a', turnId: 'ta' });
+  await events.emit('session:turnStarted', { sessionId: 'b', turnId: 'tb' });
+  await events.emit('session:turnStarted', { sessionId: 'c', turnId: 'tc' });
+  await pause(0);
+  await events.emit('session:userMessagePersisted', { sessionId: 'a', turnId: 'ta', messageId: 'a-anchor' });
+  await events.emit('session:userMessagePersisted', { sessionId: 'b', turnId: 'tb', messageId: 'b-anchor' });
+
+  let snapshot = byId();
+  assert.equal(snapshot.a.text, '已开始\n1 个子代理运行中');
+  assert.equal(snapshot.a.textEn, 'started\n1 subagent running');
+  assert.equal(snapshot.b.text, '已开始\n2 个子代理运行中');
+  assert.equal(snapshot.b.textEn, 'started\n2 subagents running');
+  // A session with no subagents keeps the exact existing card body.
+  assert.equal(snapshot.c.text, '已开始');
+  assert.equal(snapshot.c.textEn, 'started');
+  for (const card of Object.values(snapshot)) {
+    assert.equal(card.text.split('\n').length <= 2, true);
+    assert.equal(card.textEn.split('\n').length <= 2, true);
+    assert.equal(/同名会话|secret-[ab]-id|raw prompt/.test(`${card.text} ${card.textEn}`), false);
+  }
+
+  // Session A's subagent settles; session B (same title) keeps its own count and sees no A notice.
+  transcripts.a = [
+    taskRow('a-1', { delegationId: 'secret-a-id', agent: 'fixer', status: 'completed', startedAt: 1, completedAt: 9 }),
+    { id: 'a-anchor', role: 'user', content: 'raw prompt A' },
+  ];
+  await events.emit('session:userMessagePersisted', { sessionId: 'a', turnId: 'ta', messageId: 'a-anchor' });
+  snapshot = byId();
+  assert.equal(snapshot.a.text, '已开始\n子代理 fixer 已完成');
+  assert.equal(snapshot.a.textEn, 'started\nsubagent fixer completed');
+  assert.equal(snapshot.b.text, '已开始\n2 个子代理运行中');
+  assert.equal(snapshot.b.textEn, 'started\n2 subagents running');
+
+  // The terminal notice keeps its own 8 second window from settlement.
+  fakeNow += 7999;
+  assert.equal(byId().a.text, '已开始\n子代理 fixer 已完成');
+  fakeNow += 1;
+  assert.equal(byId().a.text, '已开始');
+  assert.equal(byId().a.textEn, 'started');
+  assert.equal(byId().b.text, '已开始\n2 个子代理运行中');
   await stop();
 });

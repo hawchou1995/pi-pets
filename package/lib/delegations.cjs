@@ -105,6 +105,27 @@ function timestamp(value) {
 }
 
 /**
+ * Parses one structured delegation entry. Returns null for anything that is not
+ * a real, known delegation state.
+ */
+function parseEvidence(raw, tool) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const delegationId = oneLine(typeof raw.delegationId === 'string' ? raw.delegationId : '', ID_LIMIT);
+  if (!delegationId) return null;
+  const status = oneLine(typeof raw.status === 'string' ? raw.status : '', 24).toLowerCase();
+  if (status !== 'running' && !TERMINAL.has(status)) return null;
+  const agentRaw = typeof raw.agent === 'string' ? raw.agent : typeof raw.agentName === 'string' ? raw.agentName : '';
+  return {
+    delegationId,
+    status,
+    agent: oneLine(agentRaw, AGENT_LIMIT),
+    tool,
+    startedAt: timestamp(raw.startedAt),
+    completedAt: timestamp(raw.completedAt),
+  };
+}
+
+/**
  * Extracts one delegation observation from a transcript row. Returns null for
  * anything that is not a real, known delegation state.
  */
@@ -118,18 +139,30 @@ function delegationEvidence(message) {
   if (tool && !DELEGATION_TOOLS.has(tool)) return null;
   const details = toolDetails(message);
   if (!details) return null;
-  const delegationId = oneLine(typeof details.delegationId === 'string' ? details.delegationId : '', ID_LIMIT);
-  if (!delegationId) return null;
-  const status = oneLine(typeof details.status === 'string' ? details.status : '', 24).toLowerCase();
-  if (status !== 'running' && !TERMINAL.has(status)) return null;
-  return {
-    delegationId,
-    status,
-    agent: oneLine(typeof details.agent === 'string' ? details.agent : '', AGENT_LIMIT),
-    tool,
-    startedAt: timestamp(details.startedAt),
-    completedAt: timestamp(details.completedAt),
-  };
+  return parseEvidence(details, tool);
+}
+
+/**
+ * Like delegationEvidence, but also understands the host's aggregate TaskList /
+ * TaskWait payload: `details.delegations` is the structured array the runtime
+ * returns from TaskList (`{ reportPending, delegations: [{ delegationId,
+ * agent, status, ... }], resumable }`). Each element is validated with the
+ * same rules, and marked `aggregate` so callers can tell an enumerated list
+ * from a single Task receipt.
+ */
+function delegationEvidences(message) {
+  const single = delegationEvidence(message);
+  if (single) return [single];
+  const tool = toolName(message);
+  if (!tool || !DELEGATION_TOOLS.has(tool)) return [];
+  const details = toolDetails(message);
+  if (!details || !Array.isArray(details.delegations)) return [];
+  const list = [];
+  for (const item of details.delegations.slice(0, MAX_ROWS)) {
+    const evidence = parseEvidence(item, tool);
+    if (evidence) list.push({ ...evidence, aggregate: true });
+  }
+  return list;
 }
 
 /**
@@ -142,7 +175,18 @@ function createDelegations(options = {}) {
   const sessions = new Map(); // sessionId -> { running, order }
   let changes = 0; // monotonic stamp for "whose running set changed last"
   let notice = null;
+  const notices = new Map(); // sessionId -> latest unlabelled terminal notice
   let sent = '';
+  // Terminal / authoritatively cleared delegations are final: even after their
+  // record is evicted or cleared, a replayed transcript row never recreates them.
+  const retired = new Set();
+  const retiredOrder = [];
+  function retire(key) {
+    if (retired.has(key)) return;
+    retired.add(key);
+    retiredOrder.push(key);
+    while (retiredOrder.length > MAX_RECORDS * 4) retired.delete(retiredOrder.shift());
+  }
 
   function label(sessionId) {
     let value = null;
@@ -203,14 +247,24 @@ function createDelegations(options = {}) {
     if (!terminal) return;
     const names = label(record.sessionId);
     const agent = record.agent;
+    const at = clock();
     notice = {
       state: terminal.state,
       text: agent ? `${names.zh}：子代理 ${agent} ${terminal.zh}` : `${names.zh}：子代理${terminal.zh}`,
       textEn: agent ? `${names.en}: subagent ${agent} ${terminal.en}` : `${names.en}: subagent ${terminal.en}`,
-      at: clock(),
+      at,
     };
+    // Per-session copy without the session label, so a card can show only its own notice.
+    notices.delete(record.sessionId);
+    notices.set(record.sessionId, {
+      state: terminal.state,
+      text: agent ? `子代理 ${agent} ${terminal.zh}` : `子代理${terminal.zh}`,
+      textEn: agent ? `subagent ${agent} ${terminal.en}` : `subagent ${terminal.en}`,
+      at,
+    });
+    while (notices.size > MAX_RECORDS) notices.delete(notices.keys().next().value);
     record.announced = true;
-    record.completedAt = record.completedAt || clock();
+    record.completedAt = record.completedAt || at;
   }
 
   /**
@@ -244,7 +298,7 @@ function createDelegations(options = {}) {
     const key = `${sessionId}\u0000${evidence.delegationId}`;
     const record = records.get(key);
     if (!record) {
-      if (!allowCreate) return false;
+      if (!allowCreate || retired.has(key)) return false;
       const created = {
         sessionId,
         delegationId: evidence.delegationId,
@@ -260,7 +314,10 @@ function createDelegations(options = {}) {
       // A terminal state is settled on the record itself before any trim, and
       // that record is excluded from eviction, so a fresh settlement can never
       // be dropped and no later read falls back to a missing map entry.
-      if (TERMINAL.has(created.status)) settle(created);
+      if (TERMINAL.has(created.status)) {
+        retire(key);
+        settle(created);
+      }
       trim(key);
       if (records.get(key) !== created) return false; // evicted: nothing to announce
       bump(sessionId);
@@ -285,6 +342,7 @@ function createDelegations(options = {}) {
       }
       return changed;
     }
+    retire(key);
     record.status = evidence.status;
     if (evidence.completedAt) record.completedAt = evidence.completedAt;
     settle(record);
@@ -294,22 +352,33 @@ function createDelegations(options = {}) {
 
   /**
    * Feeds transcript rows for one parent session. `create` allows brand new
-   * delegations (only the live, anchored Task rows); the after-turn refresh
-   * passes false so replayed history can only update what is already tracked.
+   * delegations from live, anchored Task rows. `createAggregate` additionally
+   * lets a structured TaskList/TaskWait `details.delegations` array create
+   * running entries (never terminal ones, so old settlements are not replayed).
+   * `createRunningOnly` is the bounded post-turn refresh mode: it may add a
+   * late running helper but never announces an already-settled one.
    */
-  function ingest(sessionId, messages, { create = false } = {}) {
+  function ingest(sessionId, messages, {
+    create = false,
+    createAggregate = false,
+    createRunningOnly = false,
+  } = {}) {
     if (typeof sessionId !== 'string' || !sessionId.trim()) return false;
     if (!Array.isArray(messages)) return false;
     let changed = false;
     const rows = messages.length > MAX_ROWS ? messages.slice(-MAX_ROWS) : messages;
     for (const message of rows) {
-      const evidence = delegationEvidence(message);
-      if (!evidence) continue;
-      // Only a live Task row may create a delegation. Query tools and every
-      // other name are update-only, which is why an unknown tool can never
-      // fabricate a subagent even with a details-shaped payload.
-      const allowCreate = create === true && evidence.tool === 'task';
-      if (apply(sessionId, evidence, allowCreate)) changed = true;
+      for (const evidence of delegationEvidences(message)) {
+        let allowCreate = false;
+        // Only a live Task row may create a single delegation. Query tools and
+        // every other name are update-only for single receipts, which is why
+        // an unknown tool can never fabricate a subagent.
+        if (create === true && evidence.tool === 'task') allowCreate = true;
+        if (createAggregate === true && evidence.aggregate === true && evidence.status === 'running' &&
+            (evidence.tool === 'tasklist' || evidence.tool === 'taskwait')) allowCreate = true;
+        if (allowCreate && createRunningOnly && evidence.status !== 'running') allowCreate = false;
+        if (apply(sessionId, evidence, allowCreate)) changed = true;
+      }
     }
     return changed;
   }
@@ -363,14 +432,43 @@ function createDelegations(options = {}) {
     return value;
   }
 
+  function sessionNotice(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    const value = notices.get(sessionId);
+    return value ? { ...value } : null;
+  }
+
+  /**
+   * Authoritative clear for one session (host reported zero running helpers).
+   * Every tracked delegation of that session is retired so a delayed transcript
+   * read can never bring it back; other sessions are untouched.
+   */
+  function clearSession(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return false;
+    const prefix = `${sessionId}\u0000`;
+    let removed = false;
+    for (const key of [...records.keys()]) {
+      if (!key.startsWith(prefix)) continue;
+      retire(key);
+      records.delete(key);
+      removed = true;
+    }
+    if (sessions.delete(sessionId)) removed = true;
+    if (notices.delete(sessionId)) removed = true;
+    return removed;
+  }
+
   function clear() {
     records.clear();
     sessions.clear();
     notice = null;
+    notices.clear();
+    retired.clear();
+    retiredOrder.length = 0;
     sent = '';
   }
 
-  return { ingest, snapshot, next, hasRunning, runningSessions, countRunning, clear };
+  return { ingest, snapshot, next, hasRunning, runningSessions, countRunning, sessionNotice, clearSession, clear };
 }
 
-module.exports = { createDelegations, delegationEvidence, DELEGATION_TOOLS };
+module.exports = { createDelegations, delegationEvidence, delegationEvidences, DELEGATION_TOOLS };

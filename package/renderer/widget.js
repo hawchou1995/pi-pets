@@ -33,6 +33,9 @@ const copy = {
     size: "Choose a ZIP no larger than 8 MiB.",
     actions: "Pet actions",
     settings: "Settings",
+    newTask: "New task",
+    sidebarHint: "Couldn't open. Use Pet Settings in the PID sidebar.",
+    createFailed: "Couldn't open New task.",
     hideButton: "Hide",
     hideFailed: "Could not hide the panel.",
     drag: "Drag to move",
@@ -69,6 +72,9 @@ const copy = {
     size: "请选择不超过 8 MiB 的 ZIP 文件。",
     actions: "宠物操作",
     settings: "设置",
+    newTask: "新建任务",
+    sidebarHint: "未能打开，请点 PID 左侧「宠物设置」",
+    createFailed: "未能打开新建任务",
     hideButton: "隐藏",
     hideFailed: "未能隐藏浮窗。",
     drag: "拖动移动",
@@ -109,14 +115,21 @@ window.PetGallery?.configure({
   root: $("book"),
 });
 window.PetGallery?.setImageSource((id) => call("pet.image", { id }));
+let navigation = {newTask:false, settings:false};
+function renderShortcut() {
+  const label = navigation.newTask ? words.newTask : words.settings;
+  $("miniSettings").title = label;
+  $("miniSettings").setAttribute("aria-label", label);
+  $("gearIcon").toggleAttribute("hidden", navigation.newTask);
+  $("pencilIcon").toggleAttribute("hidden", !navigation.newTask);
+}
 function locale(value) {
   words = /^zh/i.test(value || navigator.language) ? zh : en;
   document.documentElement.lang = words === zh ? "zh-CN" : "en";
   document
     .querySelectorAll("[data-key]")
     .forEach((e) => (e.textContent = words[e.dataset.key]));
-  $("miniSettings").title = words.settings;
-  $("miniSettings").setAttribute("aria-label", words.settings);
+  renderShortcut();
   $("hide").title = words.hideButton;
   $("hide").setAttribute("aria-label", words.hideButton);
   $("menu").setAttribute("aria-label", words.actions);
@@ -125,6 +138,7 @@ function locale(value) {
   $("petGrid").setAttribute("aria-label", words.pets);
   // Source fallbacks are localized text, so card copy is repainted after a language switch.
   if (lastPets) paintGrid(lastPets);
+  sessionCards?.setLang?.(words === zh ? "zh-CN" : "en");
 }
 
 /* PetFit owns the native window's position and size once it is loaded, and it starts from the
@@ -480,17 +494,55 @@ window.addEventListener(
   },
   true,
 );
-async function openPetSettings() {
-  menuClose(false);
+let navigating = false;
+function acceptedReveal(result) {
+  return result !== false && result?.ok !== false;
+}
+async function revealSettings() {
   try {
-    await call("ui.revealView", { viewId: "pi-pets-settings" });
+    return acceptedReveal(await call("ui.revealView", { viewId: "pi-pets-settings" }));
   } catch {
-    showHint(words.settings === "设置" ? "请在主窗口导航栏打开「宠物设置」。" : "Open Pet Settings in the main sidebar.");
+    return false;
   }
 }
-$("menuSettings").onclick = openPetSettings;
+async function navigate(create) {
+  menuClose(false);
+  if (navigating) return;
+  // A fresh gesture supersedes any earlier failure notice, so a stale hint can never be read as
+  // the result of this attempt.
+  showHint("");
+  navigating = true;
+  try {
+    if (create) {
+      let opened = false;
+      try {
+        opened = (await call("pet.newTask"))?.ok === true;
+      } catch {
+        opened = false;
+      }
+      if (!opened) showHint(words.createFailed);
+      return;
+    }
+    let opened = false;
+    if (navigation.settings) {
+      try {
+        opened = (await call("pet.openSettings"))?.ok === true;
+      } catch {
+        opened = false;
+      }
+    }
+    // Legacy hosts without the dedicated action keep the old revealView entry; an adapted host
+    // whose dedicated call was refused also gets this single retry. Only an actual success (not a
+    // rejection, explicit false or {ok:false}) suppresses the hint.
+    if (!opened) opened = await revealSettings();
+    if (!opened) showHint(words.sidebarHint);
+  } finally {
+    navigating = false;
+  }
+}
+$("menuSettings").onclick = () => navigate(false);
 $("menuHide").onclick = () => void hidePanel();
-$("miniSettings").onclick = openPetSettings;
+$("miniSettings").onclick = () => navigate(navigation.newTask);
 $("hide").onclick = () => void hidePanel();
 $("close").onclick = () => book(false);
 /* Hover entrance and each drag direction play up to three passes on the 145ms ticker
@@ -815,9 +867,57 @@ $("bubbles").onchange = () =>
 /* ---- Bubble rows: the task line keeps its 8s TTL; delegation is a second row in the same box --- */
 const NOTICE_STATES = new Set(["review", "failed", "idle"]);
 let bubbleShown = false,
-  delegationShown = false;
+  delegationShown = false,
+  cardsMode = false;
+/* Session cards: whenever the host publishes sessionCards the card stack owns #bubble, so the old
+   task/delegation rows are suppressed instead of being stacked as a third line. Only a host that
+   does not send sessionCards at all keeps the legacy task bubble. */
+const sessionCards = window.SessionCards?.mount({
+  root: $("bubble"),
+  call: (channel, payload) => call(channel, payload),
+  scheduleFit: () => scheduleFit(),
+  onChange: (info) => syncSessionToggle(info),
+});
+const TOGGLE_ICONS =
+  '<svg class="sc-ico sc-ico-chevron" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false"><path d="M2.6 8.8 7 4.4l4.4 4.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>' +
+  '<svg class="sc-ico sc-ico-bell" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3.3 9.7V6.2a3.7 3.7 0 0 1 7.4 0v3.5l1 1.1H2.3z"/><path d="M5.7 12.2a1.4 1.4 0 0 0 2.6 0"/></g></svg><span class="sc-badge" aria-hidden="true" hidden></span>';
+/* Third hover-strip button: the up-chevron collapses the stack; the bell with the blue total
+   count expands it again. It only exists while the host feed actually has cards. */
+function syncSessionToggle(info) {
+  const toggle = $("sessionToggle");
+  if (!toggle) return;
+  const active = Boolean(info && info.active && info.hasCards);
+  $("bar").classList.toggle("has-sessions", active);
+  toggle.hidden = !active;
+  if (!active) {
+    toggle.dataset.action = "collapse";
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.removeAttribute("title");
+    toggle.removeAttribute("aria-label");
+    if (toggle.firstElementChild) toggle.replaceChildren();
+    return;
+  }
+  if (!toggle.querySelector(".sc-ico")) toggle.innerHTML = TOGGLE_ICONS;
+  const count = Number(info.count) || 0;
+  const collapsed = Boolean(info.collapsed);
+  const label =
+    words === zh
+      ? `${collapsed ? "展开" : "收起"}会话卡片（${count}）`
+      : `${collapsed ? "Expand" : "Collapse"} session cards (${count})`;
+  toggle.dataset.action = collapsed ? "expand" : "collapse";
+  toggle.setAttribute("aria-expanded", String(!collapsed));
+  toggle.title = label;
+  toggle.setAttribute("aria-label", label);
+  const badge = toggle.querySelector(".sc-badge");
+  if (badge) {
+    badge.hidden = !collapsed;
+    badge.textContent = collapsed ? String(count) : "";
+  }
+}
+$("sessionToggle").onclick = () => sessionCards?.toggle?.();
 // Both rows share one bubble container, so it stays open while either row has something to say.
 function syncBubble() {
+  if (cardsMode) return; // the card stack owns #bubble.hidden in this mode
   $("bubble").hidden = !(bubbleShown || delegationShown);
 }
 function delegationText(item) {
@@ -912,7 +1012,38 @@ async function render(s) {
     // segment starts one, and it always runs its three passes to the end.
   }
   $("stage").dataset.state = activeState;
-  paintBubble(s.task, s.bubbles, s.delegation);
+  const newTask = s.navigation?.newTask === true;
+  const settings = s.navigation?.settings === true;
+  if (newTask !== navigation.newTask || settings !== navigation.settings) {
+    navigation = {newTask, settings};
+    renderShortcut();
+  }
+  if (Array.isArray(s.sessionCards)) {
+    // Cards mode: the session stack owns #bubble. Old task/delegation rows are cleared and hidden
+    // so they never land under the cards as a third line; an empty array hides the stack and never
+    // revives a closed card through the legacy task row.
+    cardsMode = true;
+    clearTimeout(bubbleTimer);
+    bubbleTimer = null;
+    clearTimeout(delegationTimer);
+    delegationTimer = null;
+    bubbleShown = false;
+    delegationShown = false;
+    $("bubbleLead").hidden = true;
+    $("bubbleText").hidden = true;
+    $("delegation").hidden = true;
+    sessionCards?.update({
+      cards: s.sessionCards,
+      actions: s.sessionActions || {},
+      bubbles: s.bubbles !== false,
+    });
+  } else {
+    if (cardsMode) {
+      cardsMode = false;
+      sessionCards?.update({ cards: null });
+    }
+    paintBubble(s.task, s.bubbles, s.delegation);
+  }
   const j = s.job;
   if (j?.status === "decode") {
     busy(true);
@@ -1072,6 +1203,7 @@ window.addEventListener(
     clearInterval(motionTimer);
     clipStop();
     dragCancel();
+    sessionCards?.dispose?.();
     window.PetGallery?.stop();
   },
   { once: true },

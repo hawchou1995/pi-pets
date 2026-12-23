@@ -33,14 +33,19 @@ with sync_playwright() as pw:
       ];
       // The size lives on the host, so window.name stands in for the persisted host value: a reload
       // can only show the old percentage if the renderer takes it back from pet.state.size.
-      window.sample = {size:Number(window.name)||100,active:'sprout',pets:window.petsFixture,bubbles:true,openRequest:0,task:{state:'idle',text:'',at:0},delegation:{running:null,notice:null}};
-      window.calls = []; window.hideFails = false;
+      window.sample = {size:Number(window.name)||100,active:'sprout',pets:window.petsFixture,bubbles:true,navigation:{newTask:false,settings:true},openRequest:0,task:{state:'idle',text:'',at:0},delegation:{running:null,notice:null}};
+      window.calls = []; window.openSettingsCalls = []; window.revealViewCalls = []; window.hideFails = false;
       window.pluginBridge = {invoke: async (c,p) => {
         window.calls.push(c);
-        if(c==='ui.revealView') {window.reveals=(window.reveals||[]).concat(p.viewId);return true;}
+        if(c==='ui.revealView') {
+          window.revealViewCalls.push(p===undefined?null:p);
+          const e = new Error('plugin does not declare a work panel view'); e.code = 'NOT_FOUND'; throw e;
+        }
         if(c==='app.getAppearance') return {locale:'zh-CN'};
         if(c==='pet.attach') return {openBook:false,openRequest:sample.openRequest};
         if(c==='pet.state') return sample;
+        if(c==='pet.settings') return {active:sample.active,size:sample.size,bubbles:sample.bubbles,pets:sample.pets};
+        if(c==='pet.openSettings') { window.openSettingsCalls.push(p===undefined?null:p); return {ok:true}; }
         if(c==='pet.bubbles') {sample.bubbles=p.enabled; return true;}
         if(c==='pet.choose') {sample.active=p.id; return true;}
         if(c==='pet.size') { if(!(Number.isInteger(p.percent)&&p.percent>=60&&p.percent<=150)) throw Error('percent must be an integer in 60..150'); sample.size=p.percent; window.name=String(p.percent); return true; }
@@ -61,6 +66,16 @@ with sync_playwright() as pw:
     page.clock.install()
     page.goto(url)
     page.clock.run_for(500)
+    def open_settings_calls():
+        return page.evaluate('window.openSettingsCalls.length')
+    def stay_marker():
+        return page.evaluate("() => { window.__stay = (window.__stay || 0) + 1; return window.__stay; }")
+    def wait_open_settings(before, label):
+        for _ in range(40):
+            if open_settings_calls() != before:
+                break
+            page.wait_for_timeout(20); page.clock.run_for(20)
+        assert open_settings_calls() == before + 1, (label, open_settings_calls(), before)
     stage = page.locator('#stage')
     jump = re.compile(r'jump')
     expect(page.locator('#book')).to_be_hidden()
@@ -72,18 +87,29 @@ with sync_playwright() as pw:
     expect(page.locator('#bar')).to_have_css('height', '5px')
     expect(page.locator('#miniSettings')).to_have_css('opacity', '0')
     expect(page.locator('#miniSettings')).to_have_css('pointer-events', 'none')
-    # The only native drag region is a separate rail beside the sprite: it never lies over the
-    # pet, the white strip, the gear or the menu, is hidden while the menu/book is open,
-    # and carries a localized tooltip. Book header and the mini strip keep client-side input.
+    # The rail beside the sprite is a JS pointer-drag handle, not a native drag region: it opts
+    # out of native drag, never lies over the pet, the white strip, the gear or the menu, is
+    # hidden while the menu/book is open, and carries a localized tooltip. Book header and the
+    # mini strip keep client-side input.
     rail = page.locator('#rail')
     assert rail.count() == 1
     assert rail.get_attribute('title') == '拖动移动'
+    hierarchy = page.evaluate('''() => {
+      const rail = document.getElementById('rail'), bar = document.getElementById('bar'), dock = document.getElementById('petDock');
+      return {railParent: rail.parentElement && rail.parentElement.id, barParent: bar.parentElement && bar.parentElement.id,
+              railInsideBar: bar.contains(rail), railSiblingOfBar: rail.parentElement === bar.parentElement,
+              toggleInBar: bar.contains(document.getElementById('sessionToggle'))};
+    }''')
+    assert hierarchy == {'railParent': 'petDock', 'barParent': 'petDock', 'railInsideBar': False,
+                          'railSiblingOfBar': True, 'toggleInBar': True}, hierarchy
     css = (Path(__file__).resolve().parents[1] / 'package/renderer/style.css').read_text(encoding='utf-8')
-    assert re.search(r'#petDock #rail \{[^}]*app-region: drag', css), 'rail must be the declared drag region'
+    assert re.search(r'#petDock #rail \{[^}]*(-webkit-)?app-region:\s*no-drag', css), 'rail must opt out of native drag'
+    assert not re.search(r'#petDock #rail \{[^}]*app-region:\s*drag', css), 'rail must not be a native drag region'
     # Chromium exposes the computed alias; tolerate engines that omit the prefixed name.
     assert page.evaluate(
         "getComputedStyle(document.getElementById('rail')).getPropertyValue('-webkit-app-region')"
-    ).strip() in ('drag', '')
+    ).strip() in ('no-drag', '')
+
     boxes = page.evaluate('''() => {
       const r = (id) => document.getElementById(id).getBoundingClientRect();
       const rail = r('rail'), fig = r('figure'), bar = r('bar'), gear = r('miniSettings');
@@ -92,6 +118,23 @@ with sync_playwright() as pw:
               insideWindow: rail.left >= 0 && rail.right <= window.innerWidth};
     }''')
     assert boxes == {'offPet': True, 'overBar': False, 'overGear': False, 'insideWindow': True}, boxes
+    # Real rail drag (widget.js binds the same pointerdown/pointermove/pointerup drag handlers to
+    # #rail): travel under 6 CSS px asks for no window move, travel past it calls window.moveTo
+    # with coordinates offset from the sampled window origin, and release opens nothing.
+    rail_box = rail.bounding_box()
+    rx, ry = rail_box['x'] + rail_box['width'] / 2, rail_box['y'] + rail_box['height'] / 2
+    page.mouse.move(rx, ry); page.mouse.down()
+    page.mouse.move(rx - 3, ry + 2, steps=2); page.clock.run_for(120)
+    assert page.evaluate('window.__moves.length') == 0, 'rail travel under 6 CSS px must not move the window'
+    page.mouse.move(rx - 40, ry + 8, steps=8); page.clock.run_for(120)
+    moves = page.evaluate('window.__moves')
+    assert moves, 'rail drag past the 6 CSS px threshold must call window.moveTo'
+    assert page.evaluate('window.__moves.every(m => m.length === 2 && Number.isFinite(m[0]) && Number.isFinite(m[1]))'), moves
+    assert abs(moves[-1][0] - (60 - 40)) <= 1 and abs(moves[-1][1] - (40 + 8)) <= 1, moves
+    page.mouse.up(); page.clock.run_for(400)
+    expect(page.locator('#book')).to_be_hidden(); expect(page.locator('#menu')).to_be_hidden()
+    expect(page.locator('#rail')).to_be_visible()
+    page.evaluate('window.__moves.length = 0; window.__pos = {x: 60, y: 40}'); page.clock.run_for(600)
     expect(page.locator('#miniSettings')).not_to_have_attribute('aria-haspopup', re.compile('.*'))
     assert page.locator('#miniSettings').get_attribute('aria-expanded') is None
     assert page.locator('#miniSettings').get_attribute('aria-controls') is None
@@ -187,8 +230,9 @@ with sync_playwright() as pw:
     page.evaluate("window.__ctx = []; window.addEventListener('contextmenu', e => window.__ctx.push((e.target && (e.target.id || e.target.tagName)) || '?'), false)")
     # Right-click on the pet is fully client-side: no native Window menu, only the two approved items.
     prevented = page.evaluate('''() => {
-      const ev = new MouseEvent('contextmenu', {bubbles:true, cancelable:true});
-      document.getElementById('figure').dispatchEvent(ev);
+      const fig = document.getElementById('figure'), box = fig.getBoundingClientRect();
+      const ev = new MouseEvent('contextmenu', {bubbles:true, cancelable:true, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2});
+      fig.dispatchEvent(ev);
       return ev.defaultPrevented;
     }''')
     assert prevented, 'pet contextmenu default must be cancelled'
@@ -257,11 +301,28 @@ with sync_playwright() as pw:
       .some(a => a.animationName === 'bounce' && a !== window.firstMossBounce)""")
     page.clock.run_for(1200); expect(stage).to_have_class(jump)
     page.clock.run_for(1200); expect(stage).not_to_have_class(jump)
-    # Leaving mid-clip never truncates it: the three passes still finish with the pointer gone.
+    # Leaving mid-clip interrupts the hover clip immediately (widget.js pointerleave ->
+    # clipInterrupt("jump")): the jump class and its bounce animation are gone at once, and later
+    # ticks never revive the clip after the pointer has gone.
     page.mouse.move(3, 3)
-    page.locator('#figure').hover(); page.clock.run_for(400); page.mouse.move(3, 3)
+    page.locator('#figure').hover(); page.clock.run_for(400)
     expect(stage).to_have_class(jump)
+    page.mouse.move(3, 3)
+    expect(stage).not_to_have_class(jump)
+    assert page.evaluate("""() => document.getElementById('moss').getAnimations()
+      .filter(a => a.animationName === 'bounce' && a.playState === 'running').length""") == 0
+    assert 'bounce' not in page.evaluate("getComputedStyle(document.getElementById('moss')).animationName")
     page.clock.run_for(2400); expect(stage).not_to_have_class(jump)
+    # A fresh entrance after the interruption replays the full three-pass hop from the start with
+    # its own bounce instance instead of the interrupted one.
+    page.locator('#figure').hover()
+    expect(stage).to_have_class(jump)
+    expect(page.locator('#moss')).to_have_css('animation-iteration-count', '3')
+    assert page.evaluate("""() => { const a = document.getElementById('moss').getAnimations()
+      .find(a => a.animationName === 'bounce'); window.secondMossBounce = a; return Boolean(a) && a !== window.firstMossBounce; }""")
+    page.clock.run_for(1200); expect(stage).to_have_class(jump)
+    page.clock.run_for(1200); expect(stage).not_to_have_class(jump)
+    page.mouse.move(3, 3); page.clock.run_for(300)
     # During a real task the same fixed clip runs; the task state and its bubble are untouched.
     page.evaluate("sample.task={state:'running',kind:'started',text:'导出报表：测试数据',at:Date.now()}")
     page.clock.run_for(500)
@@ -282,6 +343,24 @@ with sync_playwright() as pw:
     expect(stage).not_to_have_class(jump)
     expect(page.locator('#moss')).to_have_css('animation-name', 'none')
     page.emulate_media(reduced_motion='no-preference'); page.clock.run_for(600)
+    expect(stage).not_to_have_class(jump)
+    page.mouse.move(3, 3); page.clock.run_for(300)
+    # Dragging is never interrupted by the hover rules: a held drag keeps its run clip and keeps
+    # moving the window even after the pointer leaves the dock; releasing outside the pet neither
+    # restarts the hover hop nor opens the book or menu, and the run clip stops on release.
+    page.evaluate('window.__moves.length = 0; window.__pos = {x: 60, y: 40}')
+    page.mouse.move(cx, cy); page.mouse.down()
+    page.mouse.move(cx - 40, cy + 6, steps=8); page.clock.run_for(120)
+    expect(stage).to_have_class(re.compile('walk'))
+    moves_before_leave = page.evaluate('window.__moves.length')
+    assert moves_before_leave > 0, moves_before_leave
+    page.mouse.move(3, 3, steps=4); page.clock.run_for(120)
+    expect(stage).to_have_class(re.compile('walk'))
+    assert 'jump' not in (stage.get_attribute('class') or ''), stage.get_attribute('class')
+    assert page.evaluate('window.__moves.length') > moves_before_leave, page.evaluate('window.__moves.length')
+    page.mouse.up(); page.clock.run_for(400)
+    expect(page.locator('#book')).to_be_hidden(); expect(page.locator('#menu')).to_be_hidden()
+    expect(stage).not_to_have_class(re.compile('walk'))
     expect(stage).not_to_have_class(jump)
     page.mouse.move(3, 3); page.clock.run_for(300)
     # Idle atlas keeps its own animation (row 0, six frames): successive ticks advance the column.
@@ -339,8 +418,15 @@ with sync_playwright() as pw:
     hover_cells = cells(16)
     assert frame_idxs(hover_cells, '50%') == [i % 5 for i in range(15)], hover_cells
     assert hover_cells[-1][0] == '87.5%', hover_cells
+    # Run clips only sample travel while a real pointer drag holds the window: press the rail and
+    # cross the 6 CSS px threshold, then keep the hold for the whole travel exercise below.
+    rail_box = page.locator('#rail').bounding_box()
+    rx, ry = rail_box['x'] + rail_box['width'] / 2, rail_box['y'] + rail_box['height'] / 2
+    page.mouse.move(rx, ry); page.mouse.down()
+    page.mouse.move(rx + 10, ry, steps=4)
+    assert page.evaluate('window.__moves.length') > 0, page.evaluate('window.__moves')
     # Right travel: row 1 for 24 ticks from frame 0, one trigger for the whole continuous segment.
-    # The pointer keeps travelling right through every window, so the finished clip must not be
+    # The window keeps travelling right through every tick, so the finished clip must not be
     # restarted by the same-direction continuation: the tail windows show the running pose again.
     page.evaluate('window.__pos.x += 14')            # window dragged right
     run_r = []
@@ -354,8 +440,8 @@ with sync_playwright() as pw:
             assert 'walk-left' not in (stage.get_attribute('class') or '')
     assert frame_idxs(run_r, '12.5%') == [i % 8 for i in range(24)], run_r
     assert [r for r, _ in run_r[-2:]] == ['87.5%', '87.5%'], run_r
-    # A reversal inside the same segment is a new trigger: it starts again at frame 0 of the left
-    # run (row 2 = 25%) and plays its own three passes.
+    # A reversal inside the same held drag is a new trigger: it starts again at frame 0 of the
+    # left run (row 2 = 25%) and plays its own three passes.
     page.evaluate('window.__pos.x -= 30')            # window dragged left
     run_l = []
     for i in range(27):
@@ -389,6 +475,14 @@ with sync_playwright() as pw:
     expect(stage).to_have_attribute('data-state', 'running')
     page.emulate_media(reduced_motion='no-preference'); page.clock.run_for(600)
     assert page.evaluate(row) == '87.5%', page.evaluate(row)
+    # Release ends the held drag; a late native position update after release must not replay a
+    # run clip because the motion sampler only follows an active drag, and release outside the pet
+    # face must not start the hover hop either.
+    page.mouse.up(); page.clock.run_for(400)
+    page.evaluate('window.__pos.x += 14'); page.clock.run_for(600)
+    assert page.evaluate(row) == '87.5%', page.evaluate(row)
+    assert 'walk' not in (stage.get_attribute('class') or '') and 'jump' not in (stage.get_attribute('class') or ''), stage.get_attribute('class')
+    expect(page.locator('#book')).to_be_hidden(); expect(page.locator('#menu')).to_be_hidden()
     page.clock.resume()
     # Hover strip: pet + bar is one continuous region that expands into a compact pill.
     page.mouse.move(3,3)  # the atlas exercise above intentionally left the pointer over the pet
@@ -407,7 +501,7 @@ with sync_playwright() as pw:
       return {h: bar.height, a: [a.width, a.height], b: [b.width, b.height],
               gap: b.left - a.right, centres: (b.left + b.width / 2) - (a.left + a.width / 2),
               left: a.left - bar.left, right: bar.right - b.right,
-              icons: [...document.querySelectorAll('#bar svg')].map((s) => [s.getAttribute('width'), s.getAttribute('height'), s.getAttribute('viewBox')])};
+              icons: [...document.querySelectorAll('#bar svg')].filter(s => s.getClientRects().length).map((s) => [s.getAttribute('width'), s.getAttribute('height'), s.getAttribute('viewBox')])};
     }''')
     assert pair['a'] == [24, 24] and pair['b'] == [24, 24], pair
     assert 3 <= pair['gap'] <= 5 and pair['centres'] <= 30, pair
@@ -415,17 +509,23 @@ with sync_playwright() as pw:
     assert pair['h'] == 26, pair
     assert pair['icons'] == [['14', '14', '0 0 14 14'], ['14', '14', '0 0 14 14']], pair['icons']
     page.mouse.move(3, 3); page.wait_for_timeout(350); assert page.evaluate(bar_width) == '24px'
-    # The gear is a plain settings entry: it opens the book directly and never shows the removed
-    # new-chat hint (the host exposes no SDK entry for that), still without any chat call.
+    # New settings contract with navigation {newTask:false, settings:true}: the gear invokes
+    # pet.openSettings exactly once and stays on the widget page (no settings surface, no
+    # #returnToPet, no hint, no chat/revealView call).
+    assert page.evaluate('sample.navigation && sample.navigation.newTask === false && sample.navigation.settings === true')
+    before_open = open_settings_calls(); marker = stay_marker()
     page.locator('#petDock').hover(); page.locator('#miniSettings').click()
-    page.clock.run_for(300)
+    wait_open_settings(before_open, 'miniSettings')
+    assert page.evaluate('() => window.__stay') == marker, 'miniSettings navigated away'
+    assert page.url == url, page.url
+    expect(page.locator('#menu')).to_be_hidden()
     expect(page.locator('#book')).to_be_hidden()
-    assert page.evaluate('window.reveals') == ['pi-pets-settings']
     expect(page.locator('#hint')).to_be_hidden()
     assert page.locator('#hint').text_content() == '', page.locator('#hint').text_content()
+    assert 'ui.revealView' not in page.evaluate('window.calls'), page.evaluate('window.calls')
+    assert page.evaluate('window.revealViewCalls.length') == 0, page.evaluate('window.revealViewCalls')
+    assert 'session/create' not in page.evaluate('window.calls'), page.evaluate('window.calls')
     assert [c for c in page.evaluate('window.calls') if 'chat' in c.lower()] == [], page.evaluate('window.calls')
-    page.keyboard.press('Escape'); expect(page.locator('#book')).to_be_hidden()
-    page.clock.run_for(300)
     # Hide calls the documented bridge channel and reports a failure locally.
     page.locator('#petDock').hover(); page.locator('#hide').click()
     page.clock.run_for(50)
@@ -524,10 +624,77 @@ with sync_playwright() as pw:
     expect(page.locator('#bubble')).to_be_hidden(); expect(page.locator('#delegation')).to_be_hidden()
     page.evaluate('sample.bubbles = true; sample.delegation = {running:null,notice:null}')
     page.clock.run_for(500); expect(page.locator('#bubble')).to_be_hidden()
-    # The approved menu path opens the book for the import entries.
-    page.locator('#petDock').click(button='right'); page.locator('#menuSettings').click()
+    # New settings contract: the menu entry invokes pet.openSettings exactly once, closes only
+    # the menu, keeps the current page and never moves the pet/window.
+    before_open = open_settings_calls(); marker = stay_marker()
+    moves_before = page.evaluate('window.__moves.length'); pos_before = page.evaluate('window.__pos')
+    page.locator('#petDock').click(button='right'); expect(page.locator('#menu')).to_be_visible()
+    page.locator('#menuSettings').click()
+    wait_open_settings(before_open, 'menuSettings')
+    assert page.evaluate('() => window.__stay') == marker, 'menuSettings navigated away'
+    assert page.url == url, page.url
+    expect(page.locator('#menu')).to_be_hidden()
     expect(page.locator('#book')).to_be_hidden()
-    assert page.evaluate('window.reveals')[-1] == 'pi-pets-settings'
+    expect(page.locator('#hint')).to_be_hidden()
+    assert page.evaluate('window.__moves.length') == moves_before, page.evaluate('window.__moves')
+    assert page.evaluate('window.__pos') == pos_before, page.evaluate('window.__pos')
+    assert 'ui.revealView' not in page.evaluate('window.calls'), page.evaluate('window.calls')
+    assert page.evaluate('window.revealViewCalls.length') == 0, page.evaluate('window.revealViewCalls')
+    assert 'session/create' not in page.evaluate('window.calls'), page.evaluate('window.calls')
+    page.clock.run_for(600)
+    # Legacy fallback: with missing navigation or {newTask:false, settings:false} either entry
+    # attempts ui.revealView once with the fixed view id. This bridge rejects it like an unadapted
+    # PID 0.25.1 (sidebar views are filtered), so only then is the short left-sidebar hint shown;
+    # no dedicated call, no page change and no window/pet movement.
+    gear_html = page.locator('#miniSettings').inner_html()
+    for label, setup in (
+        ('settings:false', 'sample.navigation = {newTask:false, settings:false}'),
+        ('no navigation', 'delete sample.navigation'),
+    ):
+        page.evaluate("() => { %s; return render(sample); }" % setup)
+        page.clock.run_for(50)
+        assert page.locator('#miniSettings').inner_html() == gear_html, (label, 'gear changed')
+        assert page.locator('#miniSettings').get_attribute('title') == '设置'
+        assert page.locator('#miniSettings').get_attribute('aria-label') == '设置'
+        for entry in ('miniSettings', 'menuSettings'):
+            before_open = open_settings_calls(); marker = stay_marker()
+            before_reveal = page.evaluate('window.revealViewCalls.length')
+            moves_before = page.evaluate('window.__moves.length'); pos_before = page.evaluate('window.__pos')
+            if entry == 'miniSettings':
+                page.locator('#petDock').hover(); page.locator('#miniSettings').click()
+            else:
+                page.locator('#petDock').click(button='right'); expect(page.locator('#menu')).to_be_visible()
+                page.locator('#menuSettings').click()
+            page.clock.run_for(80); page.wait_for_timeout(40)
+            assert page.evaluate('window.revealViewCalls.length') == before_reveal + 1, (
+                label, entry, page.evaluate('window.revealViewCalls'))
+            assert page.evaluate('window.revealViewCalls.at(-1)') == {'viewId': 'pi-pets-settings'}, (
+                label, entry, page.evaluate('window.revealViewCalls'))
+            hint = page.locator('#hint')
+            expect(hint).to_be_visible()
+            text = hint.text_content() or ''
+            assert text == '未能打开，请点 PID 左侧「宠物设置」', (label, entry, text)
+            assert open_settings_calls() == before_open, (label, entry, 'unexpected pet.openSettings')
+            assert page.evaluate('() => window.__stay') == marker, (label, entry, 'navigated away')
+            assert page.url == url, (label, entry, page.url)
+            assert 'session/create' not in page.evaluate('window.calls'), (label, entry, page.evaluate('window.calls'))
+            assert page.evaluate('window.__moves.length') == moves_before, (label, entry, 'window moved')
+            assert page.evaluate('window.__pos') == pos_before, (label, entry, 'pet moved')
+            expect(page.locator('#book')).to_be_hidden()
+            if page.locator('#menu').is_visible():
+                page.keyboard.press('Escape')
+            expect(page.locator('#menu')).to_be_hidden()
+    page.evaluate("() => { sample.navigation = {newTask:false, settings:true}; return render(sample); }")
+    page.clock.run_for(50)
+    assert page.locator('#miniSettings').inner_html() == gear_html
+    # The visible fallback hint is cleared by a later dedicated success, not left to mislead.
+    before_open = open_settings_calls(); before_reveal = page.evaluate('window.revealViewCalls.length')
+    page.locator('#petDock').hover(); page.locator('#miniSettings').click()
+    wait_open_settings(before_open, 'settings restored')
+    expect(page.locator('#hint')).to_be_hidden()
+    assert page.locator('#hint').text_content() == '', page.locator('#hint').text_content()
+    assert page.evaluate('window.revealViewCalls.length') == before_reveal, page.evaluate('window.revealViewCalls')
+    page.mouse.move(3, 3); page.clock.run_for(100)
     page.locator('#figure').focus(); page.keyboard.press('Enter')
     expect(page.locator('#book')).to_be_visible()
     # Opening lands on the size slider, the first control of the book (widget.js book()).
@@ -680,184 +847,79 @@ with sync_playwright() as pw:
     assert 1.2 <= page.evaluate(preview) / p100 <= 1.4, (p100, page.evaluate(preview))
     assert net == [], net
     assert not errors, errors
-    browser.close(); print('PASS: pet button click vs 6px drag threshold with recorded window.moveTo args, cancel/lost/blur abort, keyboard detail-0 open, explicit openRequest, side drag rail fallback, host contextmenu sentinel (pet/white strip stopPropagation, one client menu only), three-pass hover hop (jump row 4 frames [0..4] x3 per 145ms tick, animation-iteration-count 3) vs task and reduce with no post-restore replay, three-pass run clips from stubbed screenX/Y (row 1 right / row 2 left, frames [0..7] x3 = 24 ticks, reverse restarts at frame 0, same-direction continuation never restarts, vertical keeps the direction, quiet gap opens a new segment), idle atlas frames vs reduce, card canvas idle frames vs reduce, 285x380 two-card row without horizontal overflow, hover strip 24x5 to 60x26 with a balanced gear/minus pair (24px targets, 4px gap, 28px centres), gear opens the book directly with no new-chat hint, hide bridge with local failure and figure focus, all six bubble kinds expire, delegation row still visible past 8s, terminal notice 8s window over a live task row, unknown notice state ignored, bubbles switch hiding the delegation row, card grid with descriptions/source and press state, size slider live/precision/clamp/reset/reload persistence (preview measured inside the reopened book), no pet thumbnail network, import entries')
+    browser.close(); print('PASS: pet button click vs 6px drag threshold with recorded window.moveTo args, cancel/lost/blur abort, keyboard detail-0 open, explicit openRequest, side drag rail fallback, host contextmenu sentinel (pet/white strip stopPropagation, one client menu only), three-pass hover hop (jump row 4 frames [0..4] x3 per 145ms tick, animation-iteration-count 3) vs task and reduce with no post-restore replay, three-pass run clips from stubbed screenX/Y (row 1 right / row 2 left, frames [0..7] x3 = 24 ticks, reverse restarts at frame 0, same-direction continuation never restarts, vertical keeps the direction, quiet gap opens a new segment), idle atlas frames vs reduce, card canvas idle frames vs reduce, 285x380 two-card row without horizontal overflow, hover strip 24x5 to 60x26 with a balanced gear/minus pair (24px targets, 4px gap, 28px centres), gear and menu settings entries invoke pet.openSettings once without leaving the page and fall back to the left-sidebar hint without navigation or movement, hide bridge with local failure and figure focus, all six bubble kinds expire, delegation row still visible past 8s, terminal notice 8s window over a live task row, unknown notice state ignored, bubbles switch hiding the delegation row, card grid with descriptions/source and press state, size slider live/precision/clamp/reset/reload persistence (preview measured inside the reopened book), no pet thumbnail network, import entries')
 
-# ---- Edge docking: the pet is flush with the work-area edge the window has reached ----------------
-# A second page carries its own fake display: a monitor whose origin is negative on both axes, so
-# availLeft/availTop are real negative coordinates instead of the "no value" fallback, and window.__pos
-# drives screenX/screenY the way a real drag would. Every assertion below reads real layout boxes: the
-# #figure box - not the transparent sheet edges - has to land on the screen edge, and the ordinary
-# centred/bottom layout has to come back unchanged once the window leaves the edge.
+# ---- Edge docking: PetFit crops the native window around the pet and parks it on the work-area
+# walls. This section reuses compact_bounds_ui's fake desktop, screenshot measurement and real
+# pointer-drag helpers instead of the removed data-edge-x/data-edge-y contract: every wall is judged
+# by the pet's own painted screen pixels (measured from a screenshot, never from a renderer rect)
+# on a monitor with negative origin, then the window is dragged back and must match the idle box.
 with sync_playwright() as pw2:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import compact_bounds_ui as compact
+    cfg = compact.screen_cfg(1, [compact.PRIMARY, compact.LEFT_OF_PRIMARY], 1, -1500, -60)
     browser2 = pw2.chromium.launch(executable_path=os.getenv('CHROME_PATH') or None)
-    edge = browser2.new_page(viewport={'width': 285, 'height': 380}, locale='zh-CN')
-    edge_errors = []
-    edge.on('pageerror', lambda err: edge_errors.append(str(err)))
-    edge.add_init_script('''
-      window.__pos = {x: -1820, y: 160};
-      try { Object.defineProperty(window, 'screenX', {configurable:true, get: () => window.__pos.x}); } catch (e) {}
-      try { Object.defineProperty(window, 'screenY', {configurable:true, get: () => window.__pos.y}); } catch (e) {}
-      // The work area of a secondary display that sits left of and above the primary one: both origin
-      // fields are negative while 0 is still a legal coordinate once the fake is switched below.
-      window.__avail = {availLeft:-1920, availTop:-40, availWidth:1920, availHeight:1040};
-      for (const key of ['availLeft','availTop','availWidth','availHeight']) {
-        try { Object.defineProperty(window.screen, key, {configurable:true, get: () => window.__avail[key]}); }
-        catch (e) { Object.defineProperty(Object.getPrototypeOf(window.screen), key, {configurable:true, get: () => window.__avail[key]}); }
-      }
-      window.sample = {size:100,active:'sprout',pets:[{id:'sprout',name:'Moss',revision:'builtin',source:'builtin'}],
-                       bubbles:true,openRequest:0,task:{state:'idle',text:'',at:0},delegation:{running:null,notice:null}};
-      window.moves = []; window.hideFails = false;
-      window.moveTo = (x, y) => { window.moves.push([Number(x), Number(y)]); window.__pos = {x:x, y:y}; };
-      window.pluginBridge = {invoke: async (c,p) => {
-        if(c==='app.getAppearance') return {locale:'zh-CN'};
-        if(c==='pet.attach') return {openBook:false,openRequest:0};
-        if(c==='pet.state') return sample;
-        if(c==='pet.bubbles') {sample.bubbles=p.enabled; return true;}
-        if(c==='pet.choose') {sample.active=p.id; return true;}
-        if(c==='pet.size') {sample.size=p.percent; return true;}
-        if(c==='ui.closePanel') { if(window.hideFails) throw Error('host has no ui.closePanel'); return true; }
-        throw Error(c);
-      }};
-    ''')
-    edge.clock.install()
-    edge.goto(url)
-    edge.clock.run_for(600)
-    # The fake display is really in place; otherwise nothing below would mean anything.
-    assert edge.evaluate('screen.availLeft') == -1920, edge.evaluate('screen.availLeft')
-    assert edge.evaluate('innerWidth') == 285, edge.evaluate('innerWidth')
-    MEASURE = '''() => {
-      const r = (id) => document.getElementById(id).getBoundingClientRect();
-      const stage = document.getElementById('stage'), css = getComputedStyle(stage);
-      const fig = r('figure'), rail = r('rail'), bar = r('bar');
-      return {edgeX: stage.getAttribute('data-edge-x'), edgeY: stage.getAttribute('data-edge-y'),
-              state: stage.getAttribute('data-state'), cls: stage.getAttribute('class') || '',
-              shiftX: getComputedStyle(document.getElementById('petDock')).marginLeft,
-              left: fig.left, right: fig.right, top: fig.top, bottom: fig.bottom,
-              railLeft: rail.left, railRight: rail.right,
-              barTop: bar.top, barBottom: bar.bottom, barH: bar.height,
-              padLeft: css.paddingLeft, padRight: css.paddingRight, padTop: css.paddingTop,
-              w: innerWidth, h: innerHeight};
-    }'''
-
-    def look():
-        return edge.evaluate(MEASURE)
-
-    # Normal state: unchanged centred pet at the bottom, no edge attribute, no padding change, and the
-    # edge layout stays decoupled from the task/gesture state of the stage.
-    box = look()
-    assert (box['edgeX'], box['edgeY']) == (None, None), box
-    assert (box['padLeft'], box['padRight'], box['padTop']) == ('10px', '10px', '12px'), box
-    assert abs((box['left'] + box['right']) / 2 - box['w'] / 2) <= 1, box
-    assert abs(box['bottom'] - 350) <= 1, box            # 30px bottom padding, dock height 156
-    assert box['state'] == 'idle' and 'jump' not in box['cls'] and 'walk' not in box['cls'], box
-    # 2 CSS px inside the left edge is not the edge; 1 px inside is (the tolerance is 1 CSS px).
-    edge.evaluate('window.__pos = {x: -1918, y: 160}'); edge.clock.run_for(300)
-    assert look()['edgeX'] is None, look()
-    edge.evaluate('window.__pos = {x: -1919, y: 160}'); edge.clock.run_for(300)
-    box = look()
-    assert box['edgeX'] == 'left' and box['edgeY'] is None, box
-    assert abs(box['left']) <= 0.5, box                  # #figure box on the work-area left
-    assert box['padLeft'] == '0px', box
-    assert abs(box['bottom'] - 350) <= 1, box            # bottom layout unchanged while docked left
-    # A host that lets the window travel past the edge is compensated: a 12px overshoot shows a 12px
-    # inset, so the pet stays on the usable canvas instead of being pushed off-screen.
-    edge.evaluate('window.__pos = {x: -1932, y: 160}'); edge.clock.run_for(300)
-    box = look()
-    assert box['edgeX'] == 'left', box
-    assert abs(box['left'] - 12) <= 0.5, box
-    assert box['shiftX'] == '12px', box
-    # Right edge: the pet's box is flush with the right screen edge and the native drag rail mirrors
-    # to the inside, so it is neither clipped nor over the pet.
-    edge.evaluate('window.__pos = {x: -285, y: 160}'); edge.clock.run_for(300)
-    box = look()
-    assert box['edgeX'] == 'right', box
-    assert abs(box['w'] - box['right']) <= 0.5, box
-    assert (box['padRight'], box['padLeft']) == ('0px', '10px'), box
-    assert box['railRight'] <= box['left'] + 0.5, box    # rail is fully left of the pet box
-    assert 0 <= box['railLeft'] and box['railRight'] <= box['w'], box   # and inside the window
-    # The expanded rail must grow away from the pet, not steal a strip of its hit area.
-    edge.mouse.move(box['left'] + 40, box['top'] + 40)
-    expect(edge.locator('#rail')).to_have_css('width', '10px')
-    box = look()
-    assert box['railRight'] <= box['left'] + 0.5, box
-    # Top edge: the pet moves to the top with no top padding of its own.
-    edge.evaluate('window.__pos = {x: -1200, y: -40}'); edge.clock.run_for(300)
-    box = look()
-    assert box['edgeY'] == 'top' and box['edgeX'] is None, box
-    assert abs(box['top']) <= 0.5, box
-    assert box['padTop'] == '0px', box
-    # The bubble keeps its content and TTL and sits under the pet, clear of the expanded 26px strip.
-    edge.evaluate("sample.task = {state:'running', kind:'tool', text:'导出报表：测试数据', at:Date.now()}")
-    edge.clock.run_for(600)
-    expect(edge.locator('#bubble')).to_be_visible()
-    top_box = look()
-    edge.mouse.move((top_box['left'] + top_box['right']) / 2, top_box['top'] + 40)
-    expect(edge.locator('#petDock:hover')).to_have_count(1)
-    expect(edge.locator('#bar')).to_have_css('height', '26px')
-    top = edge.evaluate('''() => {
-      const r = (id) => document.getElementById(id).getBoundingClientRect();
-      const stage = document.getElementById('stage');
-      return {figTop: r('figure').top, figBottom: r('figure').bottom,
-              barTop: r('bar').top, barBottom: r('bar').bottom, barH: r('bar').height,
-              bubbleTop: r('bubble').top, edgeY: stage.getAttribute('data-edge-y'),
-              state: stage.getAttribute('data-state'),
-              lead: document.getElementById('bubbleLead').textContent,
-              text: document.getElementById('bubbleText').textContent};
-    }''')
-    assert top['barH'] == 26, top                        # the hover strip really unfolded
-    assert top['figTop'] <= 0.5 and top['figBottom'] <= top['bubbleTop'], top
-    assert top['bubbleTop'] >= top['barBottom'] - 0.5, top
-    assert top['lead'] == '扑腾扑腾，接着干！' and top['text'] == '导出报表：测试数据', top
-    # The edge attribute does not replace the task state the animations read.
-    assert top['edgeY'] == 'top' and top['state'] == 'running', top
-    # The hint row is under the strip as well, with the bubble gone (TTL rows still own their text).
-    edge.evaluate("sample.task = {state:'idle', text:'', at:0}; window.hideFails = true")
-    edge.clock.run_for(600)
-    expect(edge.locator('#bubble')).to_be_hidden()
-    edge.locator('#petDock').hover(); edge.locator('#hide').click()
-    edge.clock.run_for(100); edge.wait_for_timeout(300)
-    hint = edge.evaluate('''() => {
-      const hint = document.getElementById('hint'), bar = document.getElementById('bar');
-      return {top: hint.getBoundingClientRect().top, hidden: hint.hidden, text: hint.textContent,
-              barBottom: bar.getBoundingClientRect().bottom, barH: bar.getBoundingClientRect().height};
-    }''')
-    assert hint['hidden'] is False and hint['text'] == '未能隐藏浮窗。', hint
-    assert hint['barH'] == 26 and hint['top'] >= hint['barBottom'] - 0.5, hint
-    edge.evaluate('window.hideFails = false')
-    # Leaving the edge restores the normal layout exactly.
-    edge.evaluate('window.__pos = {x: -1200, y: 200}'); edge.clock.run_for(300)
-    box = look()
-    assert (box['edgeX'], box['edgeY']) == (None, None), box
-    assert (box['padLeft'], box['padRight'], box['padTop']) == ('10px', '10px', '12px'), box
-    assert abs((box['left'] + box['right']) / 2 - box['w'] / 2) <= 1, box
-    assert abs(box['bottom'] - 350) <= 1, box
-    # The window is never confined to the reported work area: far outside it nothing snaps, and the
-    # pet drag still asks the host for real screen coordinates, cross-display included.
-    edge.evaluate('window.__pos = {x: -4000, y: 300}'); edge.clock.run_for(300)
-    assert (look()['edgeX'], look()['edgeY']) == (None, None), look()
-    edge.evaluate('window.__pos = {x: -1820, y: 160}; window.moves.length = 0')
-    edge.clock.run_for(200)
-    box = look()
-    # The press starts on the right half of the pet and travels left, so the pointer never leaves the
-    # viewport while the window itself is dragged outside the work area.
-    edge.mouse.move(box['left'] + 130, box['top'] + 20); edge.mouse.down()
-    edge.mouse.move(box['left'] + 130 - 140, box['top'] + 20, steps=6)
-    edge.mouse.up(); edge.clock.run_for(400)
-    moves = edge.evaluate('window.moves')
-    assert moves and moves[-1][0] < -1920, moves          # dragged outside the work area: not clamped
-    box = look()
-    assert box['edgeX'] == 'left' and abs(box['left'] - 40) <= 1, box
-    # 0 is a legal work-area coordinate and still docks; an unusable (zero-sized) work area never
-    # activates anything, even with the window sitting exactly at 0,0.
-    edge.evaluate('window.__avail = {availLeft:0, availTop:0, availWidth:1920, availHeight:1040};'
-                  ' window.__pos = {x: 0, y: 400}')
-    edge.clock.run_for(300)
-    box = look()
-    assert box['edgeX'] == 'left' and abs(box['left']) <= 0.5, box
-    edge.evaluate('window.__avail = {availLeft:0, availTop:0, availWidth:0, availHeight:0};'
-                  ' window.__pos = {x: 0, y: 0}')
-    edge.clock.run_for(300)
-    assert (look()['edgeX'], look()['edgeY']) == (None, None), look()
-    assert not edge_errors, edge_errors
-    browser2.close()
-    print('PASS: edge docking against a faked screen.availLeft/availTop/availWidth (negative origin, 0 legal, zero size inert): 2px-inside is not the edge and 1px-inside is, left/right/top set the independent stage data-edge-x/data-edge-y and put the real #figure box on the screen edge with the matching padding dropped, a 12px overshoot is compensated by a shift, the right edge mirrors the native drag rail inside the window and off the pet, the top edge orders the pet above a bubble that keeps its lead/text/TTL and stays clear of the expanded 26px strip (hint row too), leaving restores the centred bottom layout with 12/10/30 padding, a window far outside the reported work area snaps nothing, and a cross-display window.moveTo target is never clamped')
+    edge_errors, edge_net = [], []
+    edge = compact.open_page(browser2, cfg, edge_errors, edge_net)
+    try:
+        size = compact.expected_model(edge)
+        start = compact.read_stable(edge)
+        assert edge.evaluate('window.PetFit?.enabled === true'), 'PetFit must own the native window'
+        assert start['os']['avail'] == compact.LEFT_OF_PRIMARY, start['os']['avail']
+        assert start['os']['x'] < 0, start['os']['x']
+        assert edge.evaluate('screen.availLeft') == -1920 and edge.evaluate('screen.availTop') == -180
+        assert not (compact.judge(start, size) + compact.content_inside(start) + compact.screen_edges(start)), (
+            compact.judge(start, size), compact.content_inside(start), compact.screen_edges(start))
+        window = start['inner']
+        model_size = (start['model']['w'], start['model']['h'])
+        notes = []
+        # Real drags beyond every side of the desktop (negative-origin monitor active first): the
+        # granted window is legal, the gesture really crossed the boundary, the pet's screenshot
+        # pixels stay inside the window/work area and reach the wall its window is parked on.
+        for side in compact.EDGES:
+            before = compact.read_stable(edge)
+            channel, gesture = compact.drag(edge, before, compact.screen_target(side, before))
+            after = compact.read_stable(edge)
+            compact.assert_clamped(after, side, gesture)
+            bad = compact.judge(after, size) + compact.content_inside(after) + compact.screen_edges(after)
+            assert not bad, (side, channel, bad, after['os'])
+            rect = compact.screen_rect(after)
+            wall = compact.walls(after['os']['avail'])[side]
+            assert abs(rect[side] - wall) <= compact.DIP, (side, rect, wall)
+            if side == 'left':
+                assert wall < 0, (side, wall)
+            # no ratchet: window and painted model keep the idle size at the wall
+            assert abs(after['inner'][0] - window[0]) <= compact.ROUND + 1 and abs(after['inner'][1] - window[1]) <= compact.ROUND + 1, (side, after['inner'], window)
+            assert after['model'] and abs(after['model']['w'] - model_size[0]) <= compact.ROUND and abs(after['model']['h'] - model_size[1]) <= compact.ROUND, (side, after['model'], model_size)
+            notes.append('%s wall %.0f -> window (%.0f,%.0f) %dx%d, pet screen %s' % (
+                side, wall, after['os']['x'], after['os']['y'], after['os']['w'], after['os']['h'],
+                {k: round(rect[k], 1) for k in compact.EDGES}))
+        # Cross-display drag from the negative-origin monitor onto the primary one follows the
+        # pointer, lands inside the monitor it reached, and keeps the same crop-box size.
+        def edge_check(state, sz, label, compact_box=True):
+            bad = compact.judge(state, sz, compact_box) + compact.content_inside(state) + compact.screen_edges(state, compact_box)
+            assert not bad, (label, bad)
+            assert compact.inside_work_area(state), label
+        bad, note = compact.cross_screen(edge, edge_check, size, window)
+        assert not bad, bad
+        assert note, 'cross-screen case did not run'
+        notes.append(note)
+        # Restore: drag the window back to the idle anchor. The measured screenshot model, inner
+        # size, origin and content box all have to return to the starting crop box exactly.
+        cur = compact.read_stable(edge)
+        px, py = compact.press_point(cur)
+        back_target = (start['os']['x'] + px, start['os']['y'] + py)
+        compact.drag(edge, cur, back_target)
+        restored = compact.read_stable(edge)
+        assert compact.same(start, restored), (start['inner'], start['model'], restored['inner'], restored['model'])
+        assert compact.bounds_restored(compact.bounds_of(start), compact.bounds_of(restored)), (
+            compact.bounds_of(start), compact.bounds_of(restored))
+        assert not (compact.judge(restored, size) + compact.content_inside(restored) + compact.screen_edges(restored)), compact.judge(restored, size)
+        assert compact.inside_work_area(restored)
+        assert not compact.docked(restored), 'restored idle box must not be docked to a wall'
+        assert not edge_errors, edge_errors
+        assert not edge_net, edge_net
+        print('PASS: PetFit edge docking on negative-origin display: ' + '; '.join(notes) + '; restored idle crop box matches the start')
+    finally:
+        browser2.close()

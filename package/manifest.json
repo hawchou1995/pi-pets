@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.hawchou1995.pi-pets",
   "name": "Pi Pets",
-  "version": "0.3.15",
+  "version": "0.3.19",
   "description": "A desktop pet with a local collection and community catalogs in Pet Settings.",
   "author": "hawchou1995",
   "homepage": "https://github.com/hawchou1995/pi-pets",
@@ -11,13 +11,13 @@
   "engines": {"piDesktop": ">=0.25.0-beta.1"},
   "main": "main.js",
   "ui": {"shape":"widget","panel":"renderer/index.html","width":150,"height":176,"alwaysOnTop":true,"resizable":true,"title":{"en":"Pi Pets","zh-CN":"Pi 宠物伙伴"}},
-  "changelog": {"en":"Fixed codex-pets.net avatars to use the site's own 192x208 poster with the spritesheet as the fallback, added a compact counter row that hides missing and all-zero figures, and let Petdex cards load their small preview only while on screen. No new permissions or domains.","zh-CN":"修复 codex-pets.net 头像改用站点原生 192×208 海报（图集回退），计数改为紧凑一行并自动隐藏缺失与全零项，Petdex 卡片仅在可见时加载小尺寸预览。未新增权限或域名。"},
+  "changelog": {"en":"Session cards now show live progress on the status line: how many subagents are running and checklist progress such as 3/5 (cancelled todos are excluded, and a list with no remaining todos hides the count). A finished main turn keeps showing running helpers without the green done check and cannot be stopped; errors and queued replies still take priority. The New Task pencil prefers the standard ui/newTask when the host declares it and otherwise uses pi-pets/newTask, sending exactly one request. With the matching host adaptation, counts come from the read-only pi-pets/progress operation (requiring desktop.control and session.read.all, scoped to the active project) so helpers that start after the main turn ends are still counted; without it the plugin falls back to transcript receipts. Also includes the 0.3.19 community grid that follows the Pet Settings panel width (6/4/3/2/1 columns) and the 0.3.18 settings fallback. No new permissions or network domains.","zh-CN":"会话卡片状态行新增实时进度：显示正在运行的子代理数量与待办进度（如 3/5，已取消项不计入，没有待办或全部取消时不显示）。主轮结束但仍有子代理运行时，卡片不显示整体绿勾且不可停止，错误与排队提示仍优先显示。小铅笔在宿主声明标准 ui/newTask 时优先调用它，否则使用 pi-pets/newTask，一次点击只发送一次请求。搭配对应的本机宿主适配后，计数来自只读的 pi-pets/progress 操作（需要 desktop.control 与 session.read.all，并限定在当前激活项目内），主轮结束后才启动的晚到子代理也能准确计入；没有适配时回退为会话记录里的结构化回执。同时合并 0.3.19 的社区网格按宠物设置面板宽度自适应（6/4/3/2/1 列）与 0.3.18 的设置入口回退。不新增权限或网络域名。"},
   "contributes": {"commands":[{"id":"pi-pets.open","title":"Pi Pets · 宠物伙伴","keywords":["pet","宠物"]}],"views":[{"id":"pi-pets-settings","title":{"en":"Pet Settings","zh-CN":"宠物设置"},"icon":"wrench","order":46,"entry":"renderer/settings.html","placement":"sidebar","scope":"global"}]},
-  "permissions": ["ui.panel","ui.view","net.fetch","session.observe","session.read.all"],
+  "permissions": ["ui.panel","ui.view","net.fetch","session.observe","session.read.all","desktop.control"],
   "net": {"domains":["petdex.dev","assets.petdex.dev","codex-pets.net"]},
   "activationEvents": ["onStartup","onCommand:pi-pets.open"],
   "i18n": {
-    "en": {"name":"Pi Pets","description":"Manage your desktop pet, collection and community imports in Pet Settings.","safetyNotes":"Session activity stays on this device. Browsing and importing contacts the selected community; only search terms and pet identifiers are sent. ZIP contents are read as data, not executed."},
-    "zh-CN": {"name":"Pi 宠物伙伴","description":"在宠物设置中管理桌宠、浏览社区并导入新伙伴。","safetyNotes":"会话活动仅在本机处理。浏览或导入时会请求所选社区；仅发送搜索词和宠物标识，不会发送任务正文。ZIP 仅作为数据读取，不执行其中代码。"}
+    "en": {"name":"Pi Pets","description":"Manage your desktop pet, collection and community imports in Pet Settings.","safetyNotes":"Session activity stays on this device. Browsing and importing contacts the selected community; only search terms and pet identifiers are sent. ZIP contents are read as data, not executed. Desktop control opens the chosen conversation, sends a reply or stops a turn. With the companion it can also open New Task or Pet Settings, bring PI Desktop forward, and with session.read.all read only the running subagent count and todo completed/total counts for a session through the pi-pets/progress operation; responses carry counts only, never message text, IDs or titles, and the query never shows or focuses the main window. A reply sent while the host reports busy stays in memory and is attempted once only after that turn finishes normally."},
+    "zh-CN": {"name":"Pi 宠物伙伴","description":"在宠物设置中管理桌宠、浏览社区并导入新伙伴。","safetyNotes":"会话活动仅在本机处理。浏览或导入时会请求所选社区；仅发送搜索词和宠物标识，不会发送任务正文。ZIP 仅作为数据读取，不执行其中代码。桌面控制用于打开指定会话、向该会话回复及停止当前轮次。安装本机适配后，还可唤起主窗口、新建任务和打开左栏宠物设置；在具备 session.read.all 时，还可通过只读的 pi-pets/progress 操作读取指定会话的运行中子代理数与待办完成数/总数，只返回计数，不包含正文、ID 或标题，查询不会显示或聚焦主窗口。宿主明确返回忙时的回复仅保存在内存，且只在该轮正常结束后尝试发送一次。"}
   }
 }

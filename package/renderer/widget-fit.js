@@ -295,14 +295,23 @@ window.PetFit = (() => {
      `off` draws a stage point p at p + off. want is the offset that keeps the resting pose in its
      place; it is only pulled back as far as the rail, the strip and any bubble need to stay
      visible. When a window is too small to hold all of them, the resting pose wins. */
+  /* Whole-DIP offset inside [lo, hi] when the band holds an integer, so a rounded pan can never
+     step a clamped stack edge half a pixel out of the window. */
+  function whole(value, lo, hi) {
+    const low = Math.ceil(lo);
+    const high = Math.floor(hi);
+    if (low <= high) return clamp(Math.round(value), low, high);
+    return clamp(Math.round(value), Math.floor(lo), Math.ceil(hi));
+  }
+
   function axis(want, model, all, size) {
     const allLo = -all.x;
     const allHi = size - all.w - all.x;
     if (allLo > allHi) {
       const lo = -model.x;
-      return clamp(want, lo, Math.max(lo, size - model.w - model.x));
+      return whole(want, lo, Math.max(lo, size - model.w - model.x));
     }
-    return clamp(want, allLo, allHi);
+    return whole(want, allLo, allHi);
   }
 
   /* One crop box, one desired resting position, one origin. The origin asked of the host is
@@ -541,6 +550,18 @@ window.PetFit = (() => {
           characterData: true,
           subtree: true,
         });
+        // A CSS transition can change the measured box after the DOM change that started it
+        // (the session-card stack animates its height). Re-fit once the transition/animation
+        // settles; schedule() coalesces with whatever asked before it, so this is one follow-up
+        // fit, not a per-frame resize loop.
+        for (const type of ["transitionend", "transitioncancel", "animationend"]) {
+          node.addEventListener(type, (event) => {
+            // Card controls fade on hover. Only the stack's height changes the window bounds.
+            if (node.dataset.mode === "cards" && event.target !== node &&
+                event.propertyName !== "height") return;
+            schedule();
+          });
+        }
       }
     }
     const atlas = $("atlas");

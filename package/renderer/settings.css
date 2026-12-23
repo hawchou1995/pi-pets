@@ -1,36 +1,44 @@
-/* Standalone sidebar page: no widget chrome, no animation, no fixed window geometry. Everything
-   scales with the sidebar width and follows the OS theme unless the host pins one. */
+/* Sidebar settings page: a restrained, native-feeling settings surface. Everything scales with the
+   sidebar width and follows the host theme when it pins one, otherwise the OS preference. */
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#f5f7f6, #131718);
-  --panel: light-dark(#ffffff, #1b2123);
-  --ink: light-dark(#1b2320, #e6ecea);
-  --muted: light-dark(#59665f, #9daba4);
-  --line: light-dark(#d8ded9, #2c3538);
-  --accent: light-dark(#33795a, #74c79c);
-  --accentSoft: light-dark(rgba(51, 121, 90, 0.12), rgba(116, 199, 156, 0.16));
-  --ok: light-dark(#2c7350, #7fd6a5);
-  --warn: light-dark(#a63d2b, #f2988a);
-  --focus: light-dark(#2f6f9d, #8abdf0);
+  --bg: light-dark(#f5f5f6, #111214);
+  --panel: light-dark(#ffffff, #1a1b1e);
+  --surface-2: light-dark(#f0f1f3, #222428);
+  --surface-3: light-dark(#e6e8eb, #2c2f34);
+  --ink: light-dark(#17181a, #f2f3f5);
+  --ink-soft: light-dark(#383b41, #c7cbd1);
+  --muted: light-dark(#666b73, #9aa0a8);
+  --line: light-dark(#e2e4e8, #2c2f34);
+  --line-strong: light-dark(#c9cdd3, #41454d);
+  --solid: light-dark(#111214, #f2f3f5);
+  --solid-hover: light-dark(#2b2e33, #ffffff);
+  --on-solid: light-dark(#ffffff, #111214);
+  --focus: light-dark(#111214, #f2f3f5);
+  --ok: light-dark(#18794e, #7ee2b8);
+  --warn: light-dark(#b42318, #ff9b91);
+  --danger: var(--warn);
+  --danger-soft: light-dark(rgba(180, 35, 24, 0.1), rgba(255, 155, 145, 0.14));
+  --danger-solid: light-dark(#b42318, #c33a30);
+  --danger-solid-hover: light-dark(#961b13, #ac2f26);
+  --on-danger: #ffffff;
+  --shadow-sm: 0 1px 2px rgba(16, 18, 20, 0.06);
+  --shadow-pop: 0 10px 28px rgba(14, 16, 19, 0.14);
+  --radius-lg: 12px;
   --radius: 10px;
+  --radius-sm: 8px;
+  --radius-xs: 6px;
 }
-/* A theme named by the host only pins the scheme; every token above resolves from it, and without
-   one the OS preference decides. */
-html[data-theme="light"] {
-  color-scheme: light;
-}
-html[data-theme="dark"] {
-  color-scheme: dark;
-}
-* {
-  box-sizing: border-box;
-}
+/* A theme named by the host only pins the scheme; every token above resolves from it. */
+html[data-theme="light"] { color-scheme: light; }
+html[data-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
 html {
   margin: 0;
   padding: 0;
+  background: var(--bg);
   scrollbar-gutter: stable;
 }
-/* Keep switching views from shifting the layout when a classic scrollbar appears. */
 @media (min-width: 880px) {
   html { scrollbar-gutter: stable both-edges; }
 }
@@ -39,49 +47,20 @@ body {
   padding: clamp(12px, 3.2vw, 22px);
   background: var(--bg);
   color: var(--ink);
-  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   -webkit-font-smoothing: antialiased;
+  caret-color: var(--ink);
 }
+::selection { background: var(--ink); color: var(--bg); }
 #page {
   max-width: 800px;
   margin: 0 auto;
   overflow-wrap: anywhere;
+  /* The settings panel's own visible width drives the community columns, not the window. */
+  container-type: inline-size;
+  container-name: page;
 }
-h1 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.4em 0.55em;
-  margin: 0 0 0.2em;
-  font-size: clamp(1.1rem, 1rem + 1.2vw, 1.42rem);
-  font-weight: 650;
-  line-height: 1.25;
-  letter-spacing: 0.01em;
-}
-.lead {
-  margin: 0 0 clamp(12px, 2.6vw, 18px);
-  color: var(--muted);
-  font-size: 0.9em;
-  max-width: 46ch;
-}
-#settings {
-  margin: 0 0 22px;
-}
-#settings .sectionHead {
-  margin-bottom: 8px;
-}
-#fields {
-  min-width: 0;
-  margin: 0;
-  padding: clamp(10px, 2vw, 16px) clamp(10px, 2.4vw, 18px);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
-  transition: opacity 0.15s ease;
-}
-#fields[disabled] {
-  opacity: 0.55;
-}
+[hidden] { display: none !important; }
 .srOnly {
   position: absolute;
   width: 1px;
@@ -93,236 +72,921 @@ h1 {
   white-space: nowrap;
   border: 0;
 }
-.row {
+
+/* Header: the page title and the desktop-pet action share one baseline row; a status message,
+   when present, takes its own row underneath without shifting that alignment. */
+.mast {
   display: grid;
-  grid-template-columns: minmax(5.2em, 8em) minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px 10px;
-  padding: 9px 0;
+  gap: 8px 12px;
+  margin: 0 0 16px;
 }
-.row + .row {
-  border-top: 1px solid var(--line);
-}
-.rowSize > label,
-.rowCheck > label {
-  color: var(--ink);
-  font-weight: 550;
-}
-#petSize {
-  width: 100%;
-  min-width: 0;
+h1 {
   margin: 0;
-  accent-color: var(--accent);
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--ink);
 }
-#sizeValue {
-  min-width: 3.4em;
-  text-align: right;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
+.petEntry { display: contents; }
+#openPet { grid-column: 2; grid-row: 1; justify-self: end; }
+#petEntryStatus {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+  text-align: end;
 }
-#resetSize {
-  padding: 4px 10px;
+
+/* Native controls: one compact vocabulary for every button, field and disclosure. */
+button, select, input, summary { font: inherit; color: var(--ink); min-width: 0; }
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 12px;
   border: 1px solid var(--line);
-  border-radius: 999px;
-  background: transparent;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
   color: var(--ink);
-  font: inherit;
-  font-size: 0.86em;
-  cursor: pointer;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.2;
   white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 110ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-#resetSize:hover:not(:disabled) {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accentSoft);
+button:not(:disabled):hover {
+  background: var(--surface-2);
+  border-color: var(--line-strong);
 }
-.rowCheck {
-  grid-template-columns: auto minmax(0, 1fr);
+button:not(:disabled):active { transform: translateY(1px); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.primary {
+  border-color: var(--solid);
+  background: var(--solid);
+  color: var(--on-solid);
+  font-weight: 600;
 }
-.rowCheck > input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
+.primary:not(:disabled):hover {
+  border-color: var(--solid-hover);
+  background: var(--solid-hover);
+  color: var(--on-solid);
 }
-.rowCheck > label {
-  font-weight: 500;
-}
-button:disabled,
-select:disabled,
-input:disabled {
-  cursor: not-allowed;
-}
+.primary:not(:disabled):active { background: var(--solid-hover); }
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
-  border-radius: 6px;
 }
-#status {
-  display: block;
-  min-height: 1.4em;
-  margin: clamp(10px, 2vw, 14px) 0 0;
-  font-size: 0.88em;
+input:focus-visible, select:focus-visible { outline-offset: 1px; }
+
+/* View switcher: a quiet segmented control; the current view is the raised neutral pill. */
+#sections {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  margin: 0 0 18px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+#sections button {
+  min-height: 30px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--muted);
-  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 550;
 }
-/* Keep the preference pair compact without squeezing the slider on narrow screens. */
-@media (max-width: 430px) {
-  .rowSize { grid-template-columns: minmax(0,1fr) auto auto; }
-  .rowSize label { grid-area: 1 / 1; }
-  #sizeValue { grid-area: 1 / 2; }
-  #resetSize { grid-area: 1 / 3; white-space: normal; }
-  #petSize { grid-area: 2 / 1 / 3 / -1; }
+#sections button:not(:disabled):hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
 }
-@media (prefers-reduced-motion: reduce) {
-  #fields {
-    transition: none;
-  }
+#sections [aria-current="page"] {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+#sections [aria-current="page"]:not(:disabled):hover {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--ink);
 }
 
-/* A compact field guide: the same ink, paper and fern tokens as Preferences. */
-[hidden] { display: none !important; }
-.mast { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0 20px; }
-.stamp { display: grid; place-items: center; flex: 0 0 44px; height: 44px; background: var(--accentSoft);
-  border: 1px solid var(--line); border-radius: 12px; color: var(--accent); font: bold 32px/1 Georgia, serif; }
-.eyebrow, .sectionHead > span, #localCount, #pageNumber { font: 650 11px/1.5 ui-monospace, monospace; letter-spacing: .06em; }
-.eyebrow { margin-bottom: 3px; color: var(--muted); }
-#sections { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); padding: 4px;
-  gap: 4px; margin-bottom: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-button, summary, #code, #source, #query, #zip { font: inherit; color: var(--ink); min-width: 0; }
-button { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; background: var(--panel);
-  cursor: pointer; transition: background-color 100ms ease-out, border-color 100ms ease-out; }
-button:not(:disabled):hover, summary:hover { color: var(--accent); border-color: var(--accent); }
-button:not(:disabled):active { background: var(--accentSoft); }
-button:disabled { opacity: .6; }
-#sections button { font-weight: 600; padding: 6px 3px; border-color: transparent; background: transparent; }
-#sections [aria-current="page"], .sources [aria-pressed="true"] { color: var(--accent); background: var(--accentSoft); }
-.sectionHead { display: flex; gap: 8px; align-items: baseline; margin: 0 0 4px; }
-.sectionHead > span { color: var(--accent); }
-.sectionHead h2 { margin: 0; font-size: 1.12rem; line-height: 1.4; }
-#localCount { margin-left: auto; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
-.cards { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill,minmax(min(112px,100%),1fr)); }
-.petCard { display: flex; flex-direction: column; align-items: stretch; text-align: start; padding: 8px; min-width: 0; }
-.petCard strong { margin-top: 8px; line-height: 1.35; }
-.petCard small, .entry small, .entry p, .pager span { color: var(--muted); }
-.petCard[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.tile, .portrait { display: grid; place-items: center; background-color: var(--bg);
-  background-image: radial-gradient(var(--line) 1px, transparent 1px); background-size: 8px 8px; border-radius: 6px; }
-.tile { height: 88px; }
-.tile canvas { display: block; width: 66px; height: 72px; max-width: 100%; }
-.moss { position: relative; width: 48px; height: 36px; border-radius: 54% 54% 40% 40%; background: #a2c680;
-  box-shadow: inset 0 -4px #83a668; }
-.moss::after { content: ""; position: absolute; top: 16px; left: 14px; width: 4px; height: 5px;
-  border-radius: 50%; background: #293f31; box-shadow: 16px 0 #293f31; }
-.moss::before { content: ""; position: absolute; bottom: 96%; left: 49%; width: 14px; height: 9px;
-  border-radius: 100% 0; background: #64985a; }
-.useLabel { margin-top: auto; padding-top: 8px; font-size: .8em; color: var(--accent); font-weight: 650; }
-.importBox { margin: 0 0 16px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-summary { cursor: pointer; font-weight: 650; }
-.stack, .zipRow { display: grid; gap: 6px; margin-top: 12px; }
-.stack label:not(:first-child) { margin-top: 6px; }
-#code, #source, #query { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; width: 100%; padding: 8px; }
-#zip { width: 100%; max-width: 100%; }
-.zipRow { border-top: 1px solid var(--line); padding-top: 12px; }
-.primary, .join { color: var(--accent); background: var(--accentSoft); font-weight: 600; }
-.primary { justify-self: start; }
-.sources, .pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sources button { border-radius: 999px; }
-#searchForm { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; margin: 12px 0; }
-/* Community field guide: one pet per card, two columns at any sidebar width. A card is its own
-   grid — portrait beside the name, then author, blurb, counts and join — so the button sits on
-   the floor at every card height. */
-#catalogGrid { display: grid; gap: 10px; align-items: stretch;
-  grid-template-columns: repeat(auto-fill, minmax(min(118px, calc((100% - 10px) / 2)), 1fr)); }
-.entry { display: grid; grid-template-columns: min(35%, 54px) minmax(0, 1fr);
-  grid-template-rows: auto auto 1fr auto auto; align-content: start; gap: 3px 4px; min-width: 0;
-  padding: 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
-.entry[data-added="true"] { border-color: var(--accent); }
-.entryText { display: contents; }
-.entry .portrait { grid-area: 1 / 1; justify-self: center; align-self: center; }
-.entry h3 { grid-area: 1 / 2; align-self: center; }
-.entry small { grid-area: 2 / 1 / 3 / -1; }
-.entry p { grid-area: 3 / 1 / 4 / -1; align-self: start; }
-.entry .stats { grid-area: 4 / 1 / 5 / -1; }
-.entry .join { grid-area: 5 / 1 / 6 / -1; }
-.entry h3, .entry p { margin: 0; overflow-wrap: anywhere; -webkit-line-clamp: 2;
-  display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
-/* The portrait is the frame: the picture is positioned over the monogram, so a sheet can never be
-   laid out beside the fallback letter and cropped out of the card. */
-.portrait { position: relative; overflow: hidden; aspect-ratio: 192 / 208;
-  width: min(100%, clamp(36px, 7vh, 76px)); color: var(--accent); }
-.portrait .mono { font: 600 26px/1 Georgia, serif; }
-.portrait img { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none;
-  object-fit: contain; background-color: var(--bg); }
-/* A sheet shows exactly its first frame at its own scale: 800% for the 8-column atlas, 600% for
-   the six-frame strip, both measured from the picture's shape. Any other picture is shown whole. */
-.portrait img.flat { inset: 0; width: 100%; height: 100%; object-fit: contain; }
-.portrait img.sheet { inset: 0 auto auto 0; height: auto; object-fit: fill; image-rendering: pixelated; }
-.entry h3 { font-size: .95rem; line-height: 1.3; }
-.entry small { font-size: .8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.entry p { font-size: .84em; line-height: 1.4; }
-.entry p.placeholder { font-style: italic; opacity: .8; }
-/* Published counts: one line, one slot per count, numbers neither clipped nor wrapped. The line is
-   tightened by its own slot count, so three counts still fit a card the sidebar made narrow. */
-.stats { display: flex; flex-wrap: nowrap; align-items: center; gap: clamp(2px, .8vw, 6px);
-  min-width: 0; color: var(--muted); font-size: .72em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.stat { display: inline-flex; align-items: center; gap: 2px; min-width: 0; white-space: nowrap; }
-.statIcon { width: .9em; height: .9em; flex: none; fill: none; stroke: currentColor;
-  stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
-@media (max-width: 300px) {
-  .stats { gap: 2px; font-size: .68em; }
+/* Section headings and supporting copy. */
+.sectionHead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin: 0 0 6px;
 }
-/* The one case where an icon steps aside: three counts on a card too narrow to hold all three with
-   their marks. A two-count row keeps heart, eye and download icons at any sidebar width. */
-@media (max-width: 250px) {
-  .stats[data-count="3"] .statIcon { display: none; }
+.sectionHead h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.005em;
 }
-.join { margin-top: auto; width: 100%; padding: 5px 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pager { justify-content: space-between; margin-top: 12px; }
-.notice { display: block; margin: 12px 0; color: var(--muted); }
+.lead {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 56ch;
+}
+
+/* Preferences card. */
+#settings { margin: 0; }
+#settings .sectionHead { margin-bottom: 8px; }
+#fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#fields[disabled] { opacity: 0.55; }
+.row {
+  display: grid;
+  grid-template-columns: minmax(32px, max-content) minmax(0, 1fr) 42px auto;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+  padding: 11px 0;
+}
+.row + .row { border-top: 1px solid var(--line); }
+.row > label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 550;
+}
+#sizeValue {
+  min-width: 0;
+  text-align: end;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#resetSize {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 12px;
+}
+#resetSize:not(:disabled):hover {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--ink);
+}
+#petSize {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 20px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+}
+#petSize::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+#petSize::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border: 2px solid var(--panel);
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink), var(--shadow-sm);
+}
+#petSize::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line-strong);
+}
+#petSize::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--panel);
+  border-radius: 50%;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+#petSize:disabled { cursor: not-allowed; }
+
+/* The task-bubble option is a real checkbox rendered as a compact switch. */
+.rowCheck {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+}
+.rowCheck > label {
+  grid-column: 1;
+  grid-row: 1;
+  margin: 0;
+  font-weight: 500;
+  cursor: pointer;
+}
+.rowCheck > input[type="checkbox"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  grid-column: 2;
+  grid-row: 1;
+  width: 36px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface-3);
+  cursor: pointer;
+  transition: background-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rowCheck > input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 180ms cubic-bezier(0.2, 0.9, 0.25, 1.1),
+    background-color 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rowCheck > input[type="checkbox"]:checked {
+  border-color: var(--solid);
+  background: var(--solid);
+}
+.rowCheck > input[type="checkbox"]:checked::after {
+  background: var(--on-solid);
+  transform: translateX(16px);
+}
+
+/* Feedback lines live next to the controls that produced them. */
+.notice {
+  display: block;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .notice:empty, #status:empty { display: none; }
 .notice[data-state="error"], #status[data-state="error"] { color: var(--warn); }
 .notice[data-state="saved"], #status[data-state="saved"] { color: var(--ok); }
-@media (prefers-reduced-motion: no-preference) {
-  .entry, .petCard { animation: enter 180ms cubic-bezier(.2,.9,.25,1.08) backwards; }
-  .entry:nth-child(2), .localPetSlot:nth-child(2) .petCard { animation-delay: 24ms; }
-  .entry:nth-child(3), .localPetSlot:nth-child(3) .petCard { animation-delay: 48ms; }
-  @keyframes enter { from { opacity: 0; transform: translateY(3px); } }
+#status {
+  display: block;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
-@media (prefers-reduced-motion: reduce) { button { transition: none; } }
-@media (max-width: 260px) {
-  #sections { gap: 1px; }
-}
-@media (max-height: 780px) {
-  .mast { margin: 0 0 8px; }
-  #sections { margin-bottom: 10px; }
-  #community .lead { margin-bottom: 6px; }
-  #searchForm { margin: 6px 0; }
-}
-.petEntry { margin-inline-start: auto; }
-@media (min-width: 420px) {
-  .catalogTools { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
-  .catalogTools #searchForm { flex: 1; min-width: 0; margin: 0; }
-}
+#status[data-state="busy"] { color: var(--muted); }
+#status[data-state="saved"] { color: var(--ok); }
+#status[data-state="error"] { color: var(--warn); }
+#retrySettings { margin-top: 8px; }
 
-/* The wall lays out slots, not buttons: a slot keeps a card's old cell and leaves room for a second
-   control beside the card, so no button has to be nested inside another. */
-.localPetSlot { display: grid; min-width: 0; }
-.localPetSlot > .petCard { height: 100%; }
-/* The rank control shares the section title's line: one native select, compact enough that title
-   and control fit a single row at sidebar width. Nothing new takes vertical space. */
-#sortBar {
-  margin-inline-start: auto;
-  min-width: 0;
-  max-width: 58%;
-  padding: 2px 6px;
-  font: inherit;
-  font-size: 0.82em;
-  color: var(--ink);
+/* Collapsible import panel: a single quiet row until opened. */
+.importBox {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
   background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-lg);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+summary::-webkit-details-marker { display: none; }
+summary::after {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  opacity: 0.65;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+summary:hover { background: var(--surface-2); }
+details[open] > summary {
+  border-bottom: 1px solid var(--line);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+details[open] > summary::after { transform: translateY(2px) rotate(-135deg); }
+.stack, .zipRow {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+}
+.stack label, .zipRow label {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+#codeForm label:not(:first-child) { margin-top: 6px; }
+#code, #source, #query {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 13px;
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#source { padding-right: 6px; cursor: pointer; }
+#code:hover:not(:disabled), #source:hover:not(:disabled), #query:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+#code:focus-visible, #source:focus-visible, #query:focus-visible { border-color: var(--focus); }
+#code:disabled, #source:disabled, #query:disabled { background: var(--surface-2); cursor: not-allowed; }
+#code::placeholder, #query::placeholder { color: var(--muted); opacity: 1; }
+#importCode { justify-self: start; margin-top: 6px; }
+.zipRow { border-top: 1px solid var(--line); }
+#zip {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+#zip::file-selector-button {
+  margin-right: 10px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#zip::file-selector-button:hover { background: var(--surface-3); border-color: var(--line-strong); }
+#zip:disabled { cursor: not-allowed; }
+#importStatus { margin-bottom: 0; }
+
+/* Local library: image-led cards with room for the name, source and current state. */
+#collection { margin-top: 18px; }
+#localCount {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  min-height: 20px;
+  margin-inline-start: auto;
+  padding: 0 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
 }
-#sortBar:focus-visible {
-  border-color: var(--focus);
+#localCount:empty { display: none; }
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(118px, calc((100% - 10px) / 2)), 1fr));
+  align-items: stretch;
+  gap: 10px;
+}
+.petCard {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  text-align: start;
+  white-space: normal;
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1.1);
+}
+.petCard:not(:disabled):hover {
+  border-color: var(--line-strong);
+  background: var(--panel);
+  box-shadow: var(--shadow-pop);
+  transform: translateY(-1px);
+}
+.petCard:not(:disabled):active {
+  box-shadow: var(--shadow-sm);
+  transform: translateY(0) scale(0.985);
+}
+.petCard[aria-pressed="true"] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+.petCard[aria-pressed="true"]:not(:disabled):hover {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink), var(--shadow-pop);
+}
+.tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 192 / 208;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.tile canvas {
+  display: block;
+  width: 76%;
+  height: 82%;
+  max-width: 100%;
+}
+.moss {
+  position: relative;
+  width: 54px;
+  height: 41px;
+  border-radius: 54% 54% 40% 40%;
+  background: #a2c680;
+  box-shadow: inset 0 -4px #83a668;
+}
+.moss::after {
+  content: "";
+  position: absolute;
+  top: 18px;
+  left: 16px;
+  width: 4px;
+  height: 5px;
+  border-radius: 50%;
+  background: #293f31;
+  box-shadow: 18px 0 #293f31;
+}
+.moss::before {
+  content: "";
+  position: absolute;
+  bottom: 96%;
+  left: 49%;
+  width: 16px;
+  height: 10px;
+  border-radius: 100% 0;
+  background: #64985a;
+}
+.petCard strong {
+  margin-top: 8px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.petCard small {
+  margin-top: 2px;
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.useLabel {
+  display: block;
+  margin-top: auto;
+  padding: 5px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.petCard[aria-pressed="true"] .useLabel {
+  background: var(--solid);
+  color: var(--on-solid);
+}
+#localEmpty {
+  margin: 0;
+  padding: 18px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  color: var(--muted);
+  text-align: center;
+}
+
+/* Community field guide. */
+#community .sectionHead { flex-wrap: wrap; gap: 4px 8px; }
+#sortBar {
+  min-width: 0;
+  max-width: 58%;
+  min-height: 28px;
+  margin-inline-start: auto;
+  padding: 0 6px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+#sortBar:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-2); }
+#sortBar:focus-visible { border-color: var(--focus); }
+.catalogTools { display: grid; gap: 8px; min-width: 0; margin-bottom: 8px; }
+.sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.sources button {
+  min-height: 28px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.sources button:not(:disabled):hover {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink);
+}
+.sources [aria-pressed="true"] {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+.sources [aria-pressed="true"]:not(:disabled):hover {
+  border-color: var(--line);
+  background: var(--panel);
+  color: var(--ink);
+}
+#searchForm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+#query { border-color: var(--line); background: var(--panel); }
+#searchForm button { padding: 0 12px; }
+@media (min-width: 560px) {
+  .catalogTools {
+    grid-template-columns: minmax(170px, 220px) minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+  }
+}
+#catalogStatus:not(:empty) {
+  margin: 8px 0;
+  padding: 14px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  text-align: center;
+}
+#catalogStatus[data-state="error"] { border-style: solid; }
+#retryCatalog { margin: 0 0 8px; }
+#catalogGrid {
+  display: grid;
+  /* A full page has 24 cards, so the wall follows the panel's own width (#page container):
+     6/4/3/2/1 columns. An 800px panel is 6 columns of ~125px cards; 5 columns never happens
+     because 24 cards would leave the last row one cell short. */
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+@container page (min-width: 170px) {
+  #catalogGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container page (min-width: 170px) and (max-width: 249px) {
+  #catalogGrid .stats[data-count="3"] .statIcon { display: none; }
+}
+@container page (min-width: 330px) {
+  #catalogGrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #catalogGrid .stats { gap: 2px; }
+}
+@container page (min-width: 330px) and (max-width: 384px) {
+  #catalogGrid .stats[data-count="3"] .statIcon { display: none; }
+}
+@container page (min-width: 520px) {
+  #catalogGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  #catalogGrid .stats { gap: 2px; }
+}
+@container page (min-width: 700px) {
+  #catalogGrid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  /* Six-column cards are about 125px wide: tighten the button inset and counter gaps so the
+     label and all three counts stay whole. */
+  #catalogGrid .join { padding-inline: 4px; }
+  #catalogGrid .stats { gap: 2px; }
+}
+@container page (min-width: 700px) and (max-width: 759px) {
+  #catalogGrid .stats[data-count="3"] .statIcon { display: none; }
+}
+/* Each card is a column: portrait first, then name, author, two-line blurb, stats and a floor
+   button, so the pet picture leads and the action never drifts between cards. */
+.entry {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 150ms cubic-bezier(0.2, 0.9, 0.25, 1.1);
+}
+.entry:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-pop);
+  transform: translateY(-1px);
+}
+.entry:focus-within { border-color: var(--ink); }
+.entry[data-added="true"] { border-color: var(--line-strong); }
+.entry[data-added="true"] .portrait { opacity: 0.72; }
+.entryText { display: contents; }
+.portrait {
+  position: relative;
+  order: 0;
+  width: 100%;
+  aspect-ratio: 192 / 208;
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-2);
+  color: var(--muted);
+  overflow: hidden;
+}
+.portrait .mono {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font: 600 26px/1 Georgia, serif;
+}
+.portrait img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: contain;
+  background-color: var(--surface-2);
+}
+/* A sheet shows exactly its first frame at its own scale: 800% for the 8-column atlas, 600% for
+   the six-frame strip, both measured from the picture's shape. Any other picture is shown whole. */
+.portrait img.flat { inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.portrait img.sheet {
+  inset: 0 auto auto 0;
+  height: auto;
+  object-fit: fill;
+  image-rendering: pixelated;
+}
+.entry h3 {
+  order: 1;
+  margin: 8px 2px 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.entry small {
+  order: 2;
+  margin: 2px 2px 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.entry p {
+  order: 3;
+  margin: 4px 2px 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.entry p.placeholder { font-style: italic; opacity: 0.8; }
+/* Published counts: one line, one slot per count, numbers neither clipped nor wrapped. */
+.stats {
+  order: 4;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: clamp(2px, 0.8vw, 6px);
+  min-width: 0;
+  margin: 4px 2px 0;
+  color: var(--muted);
+  font-size: 0.72em;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.statIcon {
+  width: 0.9em;
+  height: 0.9em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.join {
+  order: 5;
+  width: 100%;
+  min-height: 28px;
+  margin: auto 0 0;
+  padding: 4px 8px;
+  border-color: var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 140ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.entry .join:not(:disabled):hover {
+  border-color: var(--solid);
+  background: var(--solid);
+  color: var(--on-solid);
+}
+.entry .join:not(:disabled):active {
+  border-color: var(--solid-hover);
+  background: var(--solid-hover);
+  color: var(--on-solid);
+}
+.entry .join:disabled {
+  opacity: 1;
+  border-color: var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 12px;
+}
+.pager button {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+#pageNumber {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+#pageNumber:empty { display: none; }
+
+/* Narrow sidebars: stack the slider under its label row so the thumb keeps a usable track. */
+@media (max-width: 360px) {
+  #fields { padding: 0 12px; }
+  .row { padding: 10px 0; }
+  .rowSize {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px 8px;
+  }
+  .rowSize > label { grid-column: 1; grid-row: 1; }
+  #sizeValue { grid-column: 2; grid-row: 1; }
+  #resetSize { grid-column: 3; grid-row: 1; }
+  #petSize { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 340px) {
+  h1 { font-size: 19px; }
+  #openPet { padding: 0 10px; font-size: 12px; }
+}
+@media (max-width: 300px) {
+  .mast { gap: 8px; }
+  h1 { font-size: 18px; }
+  #openPet { padding: 0 8px; }
+  .sectionHead h2 { font-size: 13px; }
+  #sortBar { max-width: 55%; font-size: 11px; }
+  .entry p { font-size: 11px; }
+}
+/* Counter row compaction: at the narrowest sidebar, icon marks step aside before a count can be
+   clipped, and a three-count card keeps all three numbers on one line. */
+@media (max-width: 300px) {
+  .stats { gap: 2px; font-size: 0.7em; }
+}
+@media (max-width: 250px) {
+  .stats[data-count="3"] .statIcon { display: none; }
+}
+@media (max-height: 700px) {
+  .mast { margin-bottom: 12px; }
+  #sections { margin-bottom: 12px; }
+}
+
+/* List entrances: a short spring-like rise with a small stagger, never on reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  .entry, .petCard { animation: enter 180ms cubic-bezier(0.2, 0.9, 0.25, 1.08) backwards; }
+  .entry:nth-child(2), .localPetSlot:nth-child(2) .petCard { animation-delay: 20ms; }
+  .entry:nth-child(3), .localPetSlot:nth-child(3) .petCard { animation-delay: 40ms; }
+  .entry:nth-child(4), .localPetSlot:nth-child(4) .petCard { animation-delay: 60ms; }
+  .entry:nth-child(5), .localPetSlot:nth-child(5) .petCard { animation-delay: 80ms; }
+  @keyframes enter {
+    from { opacity: 0; transform: translateY(4px) scale(0.985); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button, summary, summary::after, #fields, #code, #source, #query, #sortBar,
+  #petSize, #petSize::-webkit-slider-thumb, .rowCheck > input[type="checkbox"],
+  .rowCheck > input[type="checkbox"]::after, #zip::file-selector-button, .useLabel,
+  .entry, .join, .petCard {
+    transition: none;
+  }
+  .entry, .petCard { animation: none; }
+  button:not(:disabled):active,
+  .petCard:not(:disabled):hover,
+  .petCard:not(:disabled):active,
+  .entry:hover { transform: none; }
 }

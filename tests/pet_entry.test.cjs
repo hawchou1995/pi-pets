@@ -173,21 +173,21 @@ test("the settings entry shows the pet and never opens the book", async (t) => {
     assert.equal(opened.length, 1, "startup shows the pet window");
     assert.deepEqual(opened[0], { title: "Pi Pets" }, "no focus or visibility switch is invented");
     // A. A running window: the entry asks for nothing, so no book request is counted anywhere.
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
     assert.equal(opened.length, 1, "a running pet is reached without asking the host again");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     // B. The pet is gone: the entry creates the window, and that new window carries no book request.
     assert.equal(await onPanelInvoke("pet.detach"), true);
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: true });
     assert.equal(opened.length, 2, "a pet that is gone is created again by the host");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     // C. A hidden window is only restored by the host; the restored page opens no book either.
     assert.equal(await onPanelInvoke("pet.visible", { visible: false }), true);
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: true });
     assert.equal(opened.length, 3);
-    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0 });
-    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0, sessionCards: [] });
+    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0, sessionCards: [] });
     // D. A repeat click while the request is in flight never becomes a second window or a book.
     assert.equal(await onPanelInvoke("pet.detach"), true);
     const first = onPanelInvoke("pet.open");
@@ -195,7 +195,7 @@ test("the settings entry shows the pet and never opens the book", async (t) => {
     assert.deepEqual(await first, { opened: true });
     assert.deepEqual(await second, { opened: true });
     assert.equal(opened.length, 4, "the repeat waited for the first request");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
   } finally {
     await onUnload();
     delete global.pi;
@@ -207,21 +207,21 @@ test("the command keeps its own single book request", async (t) => {
   const opened = host(root);
   try {
     await onLoad();
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     // A running window answers the command through its poll; that request is spent once.
     await command();
     assert.equal((await onPanelInvoke("pet.state")).openRequest, 1);
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 1 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 1, sessionCards: [] });
     assert.equal(opened.length, 1, "the command reached the running widget");
     // A pet that is gone is restored by the command, and only that new window opens the book.
     assert.equal(await onPanelInvoke("pet.detach"), true);
     await command();
     assert.equal(opened.length, 2);
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: true, openRequest: 2 });
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 2 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: true, openRequest: 2, sessionCards: [] });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 2, sessionCards: [] });
     // The settings entry afterwards neither adds a book request nor replays the spent one.
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 2 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 2, sessionCards: [] });
   } finally {
     await onUnload();
     delete global.pi;
@@ -236,7 +236,7 @@ test("presence is inferred from the poll, not from a flag that never expires", a
   Date.now = () => now;
   try {
     await onLoad();
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     now += 1000; // the pet is still polling
     await onPanelInvoke("pet.state");
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
@@ -270,7 +270,7 @@ test("two requests while a window is opening still produce one window", async (t
     assert.deepEqual(await second, { opened: true });
     // Startup plus one host call for the request that started the window.
     assert.equal(opened.length, 2, "the second request waited for the first instead of asking again");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
   } finally {
     await onUnload();
     delete global.pi;
@@ -291,12 +291,12 @@ test("a rejected open is reported and the next request retries cleanly", async (
     await onPanelInvoke("pet.detach");
     await assert.rejects(() => onPanelInvoke("pet.open"), /host busy/);
     // Nothing was confirmed, so the pet is still considered gone and no book request was created.
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     await onPanelInvoke("pet.detach");
     fail = false;
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: true });
     assert.equal(opened.length, 3, "the retry created the window");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
   } finally {
     await onUnload();
     delete global.pi;
@@ -317,14 +317,14 @@ test("a window that attaches before ui.openPanel resolves is never asked for aga
     await onPanelInvoke("pet.detach");
     const request = onPanelInvoke("pet.open");
     // The new page loads and posts pet.attach while the host has not confirmed the open yet.
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     gate.resolve();
     assert.deepEqual(await request, { opened: true });
     // That early attach is not forgotten by the reply: the pet is live, so the next request is
     // answered without raising the window again.
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
     assert.equal(opened.length, 2, "only startup and the one real open asked the host");
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
   } finally {
     await onUnload();
     delete global.pi;
@@ -337,7 +337,7 @@ test("a minimized window stops counting as a running pet and is restored by the 
   try {
     await onLoad();
     // A visible window answers the heartbeat: requests are answered, not reopened.
-    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach", { visible: true }), { openBook: false, openRequest: 0, sessionCards: [] });
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
     // The window was minimized: it keeps polling from a throttled timer, but nobody can see it.
     assert.equal(await onPanelInvoke("pet.visible", { visible: false }), true);
@@ -348,7 +348,7 @@ test("a minimized window stops counting as a running pet and is restored by the 
     assert.equal(await onPanelInvoke("pet.visible", { visible: true }), true);
     assert.deepEqual(await onPanelInvoke("pet.open"), { opened: false });
     assert.equal(opened.length, 2);
-    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0 });
+    assert.deepEqual(await onPanelInvoke("pet.attach"), { openBook: false, openRequest: 0, sessionCards: [] });
     await assert.rejects(() => onPanelInvoke("pet.visible", {}), /Invalid visibility/);
   } finally {
     await onUnload();

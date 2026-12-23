@@ -100,13 +100,43 @@ SMALL = {"left": 0, "top": 0, "width": 1440, "height": 900}
 FIXTURE = r"""
 (() => {
   const cfg = window.__osConfig;
+  // The fake desktop is one native window, so its state survives a document reload in the same
+  // browsing context. window.name is per browsing context and also works on file:// pages, where
+  // session storage may be unavailable.
+  const KEY = "__piPetsCompactOs";
+  let stored = null;
+  try {
+    const all = JSON.parse(window.name || "{}");
+    stored = all && all[KEY];
+  } catch {
+    stored = null;
+  }
+  const restored =
+    stored && [stored.x, stored.y, stored.w, stored.h].every(Number.isFinite) &&
+    stored.w > 0 && stored.h > 0;
   const os = (window.__os = {
     screens: cfg.screens, active: cfg.screen | 0, min: cfg.min, dpr: cfg.dpr, legacy: cfg.legacy,
-    x: cfg.x, y: cfg.y, w: cfg.w, h: cfg.h,
-    moves: [], resizes: [], fits: [], pending: null,
+    x: restored ? stored.x : cfg.x,
+    y: restored ? stored.y : cfg.y,
+    w: restored ? stored.w : cfg.w,
+    h: restored ? stored.h : cfg.h,
+    moves: restored && Array.isArray(stored.moves) ? stored.moves : [],
+    resizes: restored && Array.isArray(stored.resizes) ? stored.resizes : [],
+    fits: restored && Array.isArray(stored.fits) ? stored.fits : [],
+    pending: restored && Array.isArray(stored.pending) ? stored.pending : null,
     pointer: null, grab: null,
   });
   os.avail = os.screens[os.active];
+  os.save = () => {
+    try {
+      const all = JSON.parse(window.name || "{}");
+      all[KEY] = { x: os.x, y: os.y, w: os.w, h: os.h,
+        moves: os.moves, resizes: os.resizes, fits: os.fits, pending: os.pending };
+      window.name = JSON.stringify(all);
+    } catch {
+      /* The fake desktop still works for this document if the name cannot be written. */
+    }
+  };
   const hide = (target, name, read) =>
     Object.defineProperty(target, name, { configurable: true, get: read });
   // The work area of the monitor the window is on, the window origin/size and the display scale are
@@ -148,12 +178,14 @@ FIXTURE = r"""
     const a = (os.avail = os.screens[os.active]);
     os.x = clamp(os.x, a.left, Math.max(a.left, a.left + a.width - os.w));
     os.y = clamp(os.y, a.top, Math.max(a.top, a.top + a.height - os.h));
+    os.save();
   }
   function grant(width, height) {
     os.w = Math.max(os.min, Math.round(width));
     os.h = Math.max(os.min, Math.round(height));
     refit();
     os.pending = [os.w, os.h]; // the driver mirrors this into the real page viewport
+    os.save();
   }
   window.moveTo = (x, y) => {
     os.moves.push([Number(x), Number(y)]);
@@ -163,16 +195,17 @@ FIXTURE = r"""
   };
   window.resizeTo = (width, height) => {
     os.resizes.push([Number(width), Number(height)]);
-    if (os.legacy) return; // the v0.3.5 baseline never asked, so nothing shrinks
+    if (os.legacy) { os.save(); return; } // the v0.3.5 baseline never asked, so nothing shrinks
     grant(width, height);
   };
   // A host that owns the window may expose the same request as one object instead of two calls.
   os.fit = (box) => {
     const b = box && typeof box === 'object' ? box : {};
     os.fits.push(b);
-    if (os.legacy) return false;
+    if (os.legacy) { os.save(); return false; }
     if (Number.isFinite(b.width) && Number.isFinite(b.height)) grant(b.width, b.height);
     if (Number.isFinite(b.x) && Number.isFinite(b.y)) window.moveTo(b.x, b.y);
+    os.save();
     return true;
   };
   refit();
@@ -219,6 +252,7 @@ FIXTURE = r"""
     active: 'atlas-test',
     size: 100,
     bubbles: true,
+    navigation: { newTask: false, settings: true },
     openRequest: 0,
     pets: [
       { id: 'sprout', name: 'Moss', revision: 'builtin', source: 'builtin' },
@@ -228,15 +262,40 @@ FIXTURE = r"""
     delegation: { running: null, notice: null },
   };
   window.hostMenus = 0;
+  window.openSettingsCalls = [];
+  window.revealViewCalls = [];
+  window.allChannels = [];
   window.addEventListener('contextmenu', () => { window.hostMenus += 1; });
   window.pluginBridge = {
+    on: () => () => {},
     invoke: async (channel, payload) => {
-      if (channel === 'ui.revealView') { window.lastReveal = payload; return true; }
-      if (channel === 'pet.state') return window.sample;
+      window.allChannels.push(channel);
+      // The 0.25.1 host only reveals non-sidebar work-panel views; this plugin declares just the
+      // sidebar settings view, so revealView is rejected instead of reporting a false success.
+      if (channel === 'ui.revealView') {
+        window.revealViewCalls.push(payload === undefined ? null : payload);
+        const error = new Error('plugin does not declare a work panel view');
+        error.code = 'NOT_FOUND';
+        throw error;
+      }
+      if (channel === 'pet.state' || channel === 'pet.settings') return window.sample;
       if (channel === 'pet.attach') return { openBook: false, openRequest: 0 };
       if (channel === 'app.getAppearance') return { locale: 'zh-CN' };
       if (channel === 'pet.image') return sheet();
       if (channel === 'pet.size' || channel === 'pet.choose' || channel === 'pet.bubbles') return true;
+      if (channel === 'pet.remove') return window.sample;
+      if (channel === 'pet.catalog') return { items: [], total: 0, page: 1, hasMore: false };
+      if (channel === 'pet.openSettings') {
+        window.openSettingsCalls.push(payload === undefined ? null : payload);
+        return { ok: true };
+      }
+      if (channel === 'pet.open') return { opened: false };
+      if (channel === 'pet.import') return { token: 'test' };
+      if (channel === 'pet.job' || channel === 'pet.preview') {
+        const error = new Error('Expired import token');
+        error.code = 'INVALID_PARAMS';
+        throw error;
+      }
       // A host-side bounds request is answered by the same fake window manager.
       if (channel === 'pet.fit' || channel === 'pet.bounds' || channel === 'pet.window') {
         return window.__os.fit(payload);
@@ -343,7 +402,7 @@ def os_settle(page, limit=8):
         pending = page.evaluate("__os.pending")
         if not pending:
             return
-        page.evaluate("__os.pending = null")
+        page.evaluate("() => { __os.pending = null; __os.save(); }")
         page.set_viewport_size({"width": int(pending[0]), "height": int(pending[1])})
         page.wait_for_timeout(60)
     raise AssertionError("the widget kept asking for a new window size")
@@ -361,6 +420,71 @@ def settle(page, steps=3):
         page.wait_for_timeout(10)
     os_settle(page)
 
+
+def open_settings_calls(page):
+    return page.evaluate("() => window.openSettingsCalls.length")
+
+
+def stay_marker(page):
+    """A document-scoped marker: any navigation or reload wipes it."""
+    return page.evaluate(
+        "() => { window.__stay = (window.__stay || 0) + 1; return window.__stay; }"
+    )
+
+
+def wait_for(page, check, label, tries=80):
+    """Pump the fake clock and microtasks until a new-contract action has landed."""
+    for _ in range(tries):
+        if check():
+            return
+        page.clock.run_for(20)
+        page.wait_for_timeout(10)
+    raise AssertionError(label)
+
+
+def assert_open_settings(page, marker, before_calls, label):
+    """New settings contract: one pet.openSettings call, same page, menu closed, no hint."""
+    wait_for(
+        page,
+        lambda: open_settings_calls(page) > before_calls,
+        "%s did not invoke pet.openSettings" % label,
+    )
+    assert open_settings_calls(page) == before_calls + 1, (
+        "%s invoked pet.openSettings %d times, expected exactly one"
+        % (label, open_settings_calls(page) - before_calls)
+    )
+    assert page.evaluate("() => window.__stay") == marker, "%s navigated away" % label
+    assert page.url == URL, "%s left the widget page: %s" % (label, page.url)
+    assert page.evaluate("() => window.revealViewCalls.length") == 0, (
+        "%s repeated the legacy revealView after a dedicated success: %r"
+        % (label, page.evaluate("() => window.revealViewCalls"))
+    )
+    assert "session/create" not in page.evaluate("() => window.allChannels"), (
+        "%s invoked session/create: %r" % (label, page.evaluate("() => window.allChannels"))
+    )
+    expect(page.locator("#menu")).to_be_hidden()
+    expect(page.locator("#book")).to_be_hidden()
+    expect(page.locator("#hint")).to_be_hidden()
+
+
+def bounds_of(state):
+    return {
+        "x": state["os"]["x"], "y": state["os"]["y"],
+        "w": state["os"]["w"], "h": state["os"]["h"],
+        "inner": state["inner"],
+    }
+
+
+def bounds_restored(before, after):
+    """The native window origin/size and the granted client size all came back unchanged."""
+    return (
+        abs(after["x"] - before["x"]) <= 0.5
+        and abs(after["y"] - before["y"]) <= 0.5
+        and abs(after["w"] - before["w"]) <= 0.5
+        and abs(after["h"] - before["h"]) <= 0.5
+        and abs(after["inner"][0] - before["inner"][0]) <= ROUND + 1
+        and abs(after["inner"][1] - before["inner"][1]) <= ROUND + 1
+    )
 
 # ---- measurement -------------------------------------------------------------------------------
 def expected_model(page):
@@ -920,6 +1044,7 @@ def run_case(pw, name, cfg):
                 )
 
         if not BASELINE:
+            before_menu = read_stable(page)
             # Sample from the contextmenu handler's own turn through the resize watchdog.
             page.evaluate("""() => {
                 window.menuFrames = [];
@@ -944,15 +1069,35 @@ def run_case(pw, name, cfg):
             assert frames[0][-2:] == before_calls, (name, frames[0], before_calls)
             for item in ("menuSettings", "menuHide"):
                 page.locator("#" + item).click(trial=True)
+            # New settings contract: with navigation {newTask:false, settings:true} the menu entry
+            # invokes pet.openSettings exactly once, closes only the menu and keeps the widget page
+            # and window bounds untouched.
+            assert page.evaluate(
+                "() => sample.navigation && sample.navigation.newTask === false"
+                " && sample.navigation.settings === true"
+            ), "the fixture must exercise navigation {newTask:false, settings:true}"
+            marker = stay_marker(page)
+            settings_calls = open_settings_calls(page)
             page.locator("#menuSettings").click()
-            assert page.evaluate("window.lastReveal?.viewId") == "pi-pets-settings"
-            expect(page.locator("#menu")).to_be_hidden()
-            page.evaluate("window.lastReveal = null")
-            print(name, "36 stable menu samples, no move/resize, both actions reachable", flush=True)
+            assert_open_settings(page, marker, settings_calls, "%s menuSettings" % name)
+            moved_after_menu = page.evaluate("[__os.moves.length, __os.resizes.length]")
+            if moved_after_menu != before_calls:
+                problems.append(
+                    "%s menuSettings moved or resized the window: before=%r after=%r"
+                    % (name, before_calls, moved_after_menu)
+                )
+            after_menu = read_stable(page)
+            if not bounds_restored(bounds_of(before_menu), bounds_of(after_menu)):
+                problems.append(
+                    "%s menuSettings changed the window bounds: before=%r after=%r"
+                    % (name, bounds_of(before_menu), bounds_of(after_menu))
+                )
+            print(name, "36 stable menu samples, no move/resize, both actions reachable; "
+                  "menuSettings invoked pet.openSettings once and stayed on the widget", flush=True)
 
-        # 4. Settings open and close through the real button: the click lands on the coordinates the
-        #    button paints at, the book needs the panel size, and the idle crop box has to come back
-        #    exactly once it is closed.
+        # 4. Settings and the book through the real button: the settings click lands on the coordinates
+        #    the button paints at and invokes pet.openSettings without moving the crop box; the book
+        #    then opens via Enter and the idle crop box has to come back exactly once it is closed.
         page.locator("#petDock").hover()
         page.wait_for_timeout(300)  # the strip expands in real time, not on the fake clock
         button = page.locator("#miniSettings")
@@ -971,9 +1116,30 @@ def run_case(pw, name, cfg):
                     "%s the settings button paints %.1f CSS px outside the window on the %s"
                     % (name, outside, side)
                 )
+        before_mini_os = os_state(page)
+        before_mini = {
+            "x": before_mini_os["x"], "y": before_mini_os["y"],
+            "w": before_mini_os["w"], "h": before_mini_os["h"],
+            "inner": inner,
+        }
+        marker = stay_marker(page)
+        settings_calls = open_settings_calls(page)
         page.mouse.click(box["x"] + box["width"] / 2.0, box["y"] + box["height"] / 2.0)
         if not BASELINE:
-            assert page.evaluate("window.lastReveal?.viewId") == "pi-pets-settings"
+            assert_open_settings(page, marker, settings_calls, "%s miniSettings" % name)
+            moved_after_mini = page.evaluate("[__os.moves.length, __os.resizes.length]")
+            if moved_after_mini != [len(before_mini_os["moves"]), len(before_mini_os["resizes"])]:
+                problems.append(
+                    "%s miniSettings moved or resized the window: before=%r after=%r"
+                    % (name, [len(before_mini_os["moves"]), len(before_mini_os["resizes"])],
+                       moved_after_mini)
+                )
+            returned_mini = read_stable(page)
+            if not bounds_restored(before_mini, bounds_of(returned_mini)):
+                problems.append(
+                    "%s miniSettings changed the window bounds: before=%r after=%r"
+                    % (name, before_mini, bounds_of(returned_mini))
+                )
             expect(page.locator("#book")).to_be_hidden()
             page.locator("#figure").press("Enter")
         expect(page.locator("#book")).to_be_visible()
@@ -1138,8 +1304,9 @@ def main():
         "PASS: %d layouts (1x primary with a monitor left of and above it, 1.25x negative-origin "
         "secondary, 2x hi-dpi) each dragged out past all four work-area walls under a fake system "
         "that follows the pointer onto the monitor it reaches, clamps the whole window and refuses "
-        "less than %d CSS px, then three repeat drags (no ratchet), a settings round trip through "
-        "the real button and a short bubble back to idle; every reading is a screenshot of the "
+        "less than %d CSS px, then three repeat drags (no ratchet), the settings entries through "
+        "the real button and menu invoking pet.openSettings without leaving the widget, and a short "
+        "bubble back to idle; every reading is a screenshot of the "
         "pet's own alpha pixels taken twice after the layout settled - the idle 100%% model keeps "
         "its dock size, no visible pixel leaves the window on top/left/right/bottom, the window "
         "adds at most %d CSS px per side over the visible content except for the room the system "
